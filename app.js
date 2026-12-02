@@ -87,9 +87,10 @@ function cropCanvas(src, x, y, w, h, scale = 2) {
 }
 // Schneidet den Kartenbereich (Rahmen) aus dem Kamera- bzw. Fotobild
 function cardRegion(srcW, srcH) {
+  // Bei Fotos aus der Galerie: Karte füllt meist fast das ganze Bild
   const ratio = 63 / 88;
-  let h = srcH * 0.86, w = h * ratio;
-  if (w > srcW * 0.95) { w = srcW * 0.95; h = w / ratio; }
+  let h = srcH * 0.96, w = h * ratio;
+  if (w > srcW * 0.96) { w = srcW * 0.96; h = w / ratio; }
   return { x: (srcW - w) / 2, y: (srcH - h) / 2, w, h };
 }
 function parseNumber(text) {
@@ -106,13 +107,27 @@ function cleanName(text) {
   const l = lines.map((x) => x.split(" ").filter((w) => !bad.test(w) && w.length > 1).join(" ")).sort((a, b) => b.length - a.length)[0] || "";
   return l.replace(/\b(KP|HP)\b.*$/i, "").trim();
 }
-async function recognize(source) {
+// Rechnet den sichtbaren Rahmen auf die echten Kamerapixel um (Video ist per object-fit:cover beschnitten)
+function frameRegion(video) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const box = video.getBoundingClientRect(), fr = document.querySelector(".frame").getBoundingClientRect();
+  const sc = Math.max(box.width / vw, box.height / vh);
+  const ox = (box.width - vw * sc) / 2, oy = (box.height - vh * sc) / 2;
+  return { x: (fr.left - box.left - ox) / sc, y: (fr.top - box.top - oy) / sc, w: fr.width / sc, h: fr.height / sc };
+}
+function cardCanvas(source) {
+  const isVideo = !!source.videoWidth;
   const W = source.videoWidth || source.naturalWidth || source.width;
   const H = source.videoHeight || source.naturalHeight || source.height;
-  const r = cardRegion(W, H);
-  const full = document.createElement("canvas");
-  full.width = r.w; full.height = r.h;
-  full.getContext("2d").drawImage(source, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+  const r = isVideo ? frameRegion(source) : cardRegion(W, H);
+  const c = document.createElement("canvas");
+  c.width = Math.round(r.w); c.height = Math.round(r.h);
+  c.getContext("2d").drawImage(source, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+  return c;
+}
+async function recognize(source) {
+  const full = typeof source === "object" && source.tagName === "CANVAS" && source.dataset.card ? source : cardCanvas(source);
+  const r = { w: full.width, h: full.height };
   const w = await worker();
   status("Lese Kartennamen…", true);
   const nameTxt = (await w.recognize(cropCanvas(full, r.w * 0.03, r.h * 0.025, r.w * 0.72, r.h * 0.10))).data.text;
@@ -127,6 +142,55 @@ async function recognize(source) {
   return { name: cleanName(nameTxt), number };
 }
 
+/* ---------- KI-Erkennung (Google Gemini) ---------- */
+let aiKey = null;
+async function loadSettings() {
+  const { data } = await sb.from("app_settings").select("key,value");
+  const m = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+  aiKey = m.gemini_key || null;
+  aiModel = m.gemini_model || "gemini-flash-latest";
+}
+let aiModel = "gemini-flash-latest";
+async function aiRecognize(canvas) {
+  const s = Math.min(1, 900 / Math.max(canvas.width, canvas.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
+  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+  const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
+  const prompt = `Das Foto zeigt eine Pokémon-Sammelkarte (meist deutsch). Lies die Karte genau ab und antworte NUR mit JSON:
+{"name":"Kartenname genau wie aufgedruckt, ohne KP/Stufe","name_en":"englischer Name des Pokémon/der Karte","number":"Kartennummer links vom Schrägstrich, z. B. 136 oder TG05 oder SV045","total":"Zahl rechts vom Schrägstrich oder leer","set_code":"Set-Kürzel falls aufgedruckt (z. B. PAL, SVI) sonst leer"}`;
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(aiModel)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0 } })
+  });
+  if (!r.ok) { const t = await r.text(); throw new Error("KI " + r.status + ": " + t.slice(0, 160)); }
+  const j = await r.json();
+  const txt = j.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "{}";
+  const o = JSON.parse(txt.replace(/^```json|```$/g, "").trim());
+  const num = String(o.number || "").toUpperCase().replace(/\s/g, "");
+  const tot = String(o.total || "").toUpperCase().replace(/\s/g, "");
+  return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
+}
+function openSettings() {
+  openModal(`<h2 style="margin-top:0">Einstellungen</h2>
+    <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
+    <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
+    <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="sSave">Speichern</button>${aiKey ? '<button class="btn danger" id="sDel">Schlüssel löschen</button>' : ""}<button class="btn sec" id="x">Schließen</button></div>
+    <div id="sMsg"></div>`);
+  $("x").onclick = closeModal;
+  $("sSave").onclick = async () => {
+    const rows = [{ key: "gemini_model", value: $("sModel").value.trim() || "gemini-flash-latest" }];
+    if ($("sKey").value.trim()) rows.push({ key: "gemini_key", value: $("sKey").value.trim() });
+    const { error } = await sb.from("app_settings").upsert(rows);
+    if (error) { $("sMsg").innerHTML = `<div class="msg">${esc(error.message)}</div>`; return; }
+    await loadSettings(); closeModal(); status(aiKey ? "KI-Erkennung aktiv ✓" : "");
+  };
+  if ($("sDel")) $("sDel").onclick = async () => { await sb.from("app_settings").delete().eq("key", "gemini_key"); await loadSettings(); closeModal(); };
+}
+$("btnSettings").onclick = openSettings;
+
 /* ---------- Abgleich ---------- */
 function norm(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, ""); }
 function lev(a, b) {
@@ -140,7 +204,7 @@ function sim(a, b) {
   if (a.includes(b) || b.includes(a)) return 0.9 + 0.1 * Math.min(a.length, b.length) / Math.max(a.length, b.length);
   return 1 - lev(a, b) / Math.max(a.length, b.length);
 }
-async function findCandidates(name, number) {
+async function findCandidates(name, number, lang = LANG) {
   const sets = await getSets();
   const found = new Map();
   const add = (arr) => (arr || []).forEach((c) => found.set(c.id, c));
@@ -151,9 +215,9 @@ async function findCandidates(name, number) {
     for (const v of variants) jobs.push(api("cards?localId=eq:" + encodeURIComponent(v)).then(add).catch(() => {}));
   }
   if (name && name.length >= 3) {
-    jobs.push(api("cards?name=" + encodeURIComponent(name)).then(add).catch(() => {}));
+    jobs.push(api("cards?name=" + encodeURIComponent(name), lang).then(add).catch(() => {}));
     const first = name.split(" ")[0];
-    if (first.length >= 4 && first !== name) jobs.push(api("cards?name=" + encodeURIComponent(first)).then(add).catch(() => {}));
+    if (first.length >= 4 && first !== name) jobs.push(api("cards?name=" + encodeURIComponent(first), lang).then(add).catch(() => {}));
   }
   await Promise.all(jobs);
   const totalNum = number?.total && /^\d+$/.test(number.total) ? parseInt(number.total, 10) : null;
@@ -197,11 +261,21 @@ async function runScan(source) {
   $("btnShot").disabled = true;
   $("results").innerHTML = "";
   try {
-    const { name, number } = await recognize(source);
+    const card = cardCanvas(source); card.dataset.card = "1";
+    let name = "", number = null, nameEn = "";
+    if (aiKey) {
+      try { status("KI erkennt die Karte…", true); ({ name, number, nameEn } = await aiRecognize(card)); }
+      catch (e) { status("KI nicht erreichbar (" + e.message + ") – nutze Texterkennung…", true); }
+    }
+    if (!name && !number) ({ name, number } = await recognize(card));
     $("ocrOut").textContent = [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ");
     $("q").value = [name, number ? number.num + (number.total ? "/" + number.total : "") : ""].filter(Boolean).join(" ");
     status("Suche passende Karten…", true);
-    const list = await findCandidates(name, number);
+    let list = await findCandidates(name, number);
+    if ((!list.length || list[0].score < 3) && nameEn) { // Fallback: englischer Name
+      const en = await findCandidates(nameEn, number, "en");
+      if (en.length && (!list.length || en[0].score > list[0].score)) list = en;
+    }
     status(list.length ? "" : "Nichts gefunden.");
     if (list.length && list[0].score >= 4.3 && (!list[1] || list[0].score - list[1].score > 0.8)) { status("Treffer!"); openNew(list[0].id); }
     renderCandidates(list);
@@ -544,7 +618,7 @@ async function enter(session) {
   me = session?.user || null;
   const inApp = !!me;
   $("vLogin").classList.toggle("hidden", inApp);
-  ["nav", "btnLogout", "btnRefresh"].forEach((id) => $(id).classList.toggle("hidden", !inApp));
+  ["nav", "btnLogout", "btnRefresh", "btnSettings"].forEach((id) => $(id).classList.toggle("hidden", !inApp));
   if (!inApp) { stopCam(); ["vScan", "vColl", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
   const { data, error } = await sb.from("members").select("user_id,display_name");
   if (error || !data?.length) {
@@ -555,7 +629,7 @@ async function enter(session) {
   members = data;
   $("fOwner").innerHTML = '<option value="">Alle</option>' + ownerOptions("").replace(/ selected/g, "");
   let v = "vScan"; try { v = localStorage.getItem("view") || v; } catch {}
-  show(v); loadColl(); getSets().catch(() => {});
+  show(v); loadColl(); getSets().catch(() => {}); loadSettings().catch(() => {});
 }
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
