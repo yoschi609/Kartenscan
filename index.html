@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d62828">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="KartenScan">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>KartenScan</title>
+<style>
+:root{--red:#d62828;--ink:#1b1b1f;--mut:#6b6b76;--bg:#f4f4f6;--card:#fff;--line:#e2e2e8;--ok:#1f8a4c;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--ink:#f1f1f4;--mut:#a0a0ab;--bg:#121215;--card:#1d1d22;--line:#2e2e36}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:5;background:var(--red);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:19px;margin:0;flex:1}
+header button{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:10px;padding:8px 12px;font-size:14px}
+main{max-width:760px;margin:0 auto;padding:14px}
+.hidden{display:none!important}
+button,.btn{font:inherit;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;border-radius:12px;border:0;background:var(--red);color:#fff;font-weight:600;text-decoration:none}
+.btn.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn.small{min-height:36px;padding:0 12px;font-size:14px}
+.btn.danger{background:#8a1f1f}
+input,select,textarea{font:inherit;font-size:16px;width:100%;min-height:44px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.mut{color:var(--mut);font-size:14px}
+.msg{padding:10px 12px;border-radius:10px;background:rgba(214,40,40,.1);margin:10px 0;font-size:14px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{flex:1;border:0;background:none;color:var(--mut);padding:12px 0;font-size:15px;font-weight:600}
+nav button.on{color:var(--red)}
+/* Kamera */
+.cam{position:relative;width:100%;aspect-ratio:3/4;background:#000;border-radius:16px;overflow:hidden}
+.cam video{width:100%;height:100%;object-fit:cover}
+.frame{position:absolute;left:50%;top:50%;height:86%;aspect-ratio:63/88;transform:translate(-50%,-50%);border:3px solid rgba(255,255,255,.9);border-radius:14px;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
+.frame::before,.frame::after{content:"";position:absolute;left:0;right:0;border:1px dashed rgba(255,255,255,.55)}
+.frame::before{top:3%;height:9%}
+.frame::after{bottom:2%;height:9%}
+.cam .hint{position:absolute;bottom:10px;left:0;right:0;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
+/* Listen */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;cursor:pointer;text-align:left;color:inherit}
+.tile img{width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:8px;background:var(--line)}
+.tile b{display:block;font-size:14px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .p{font-weight:700;color:var(--ok);white-space:nowrap}
+.cand{display:flex;gap:12px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px;background:var(--card);width:100%;color:inherit;text-align:left}
+.cand img{width:64px;aspect-ratio:63/88;object-fit:cover;border-radius:6px;background:var(--line)}
+.stat{display:flex;gap:10px;flex-wrap:wrap}
+.stat div{flex:1;min-width:120px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.stat b{display:block;font-size:22px}
+/* Dialog */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:var(--bg);width:100%;max-width:760px;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+.sheet .big{width:min(260px,70%);display:block;margin:0 auto 12px;border-radius:12px}
+table.prices{width:100%;border-collapse:collapse;font-size:15px}
+table.prices td{padding:6px 0;border-bottom:1px solid var(--line)}
+table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
+.photo{width:100%;border-radius:12px;margin-top:8px}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:s .7s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>KartenScan</h1>
+  <button id="btnRefresh" class="hidden">Preise ↻</button>
+  <button id="btnLogout" class="hidden">Abmelden</button>
+</header>
+
+<main>
+  <!-- Login -->
+  <section id="vLogin" class="panel hidden">
+    <h2 style="margin-top:0">Anmelden</h2>
+    <form id="loginForm">
+      <label for="email">E-Mail</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="pw">Passwort</label>
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <div id="loginMsg"></div>
+      <button class="btn" style="width:100%;margin-top:14px">Anmelden</button>
+    </form>
+  </section>
+
+  <!-- Scannen -->
+  <section id="vScan" class="hidden">
+    <div class="cam" id="camBox">
+      <video id="video" playsinline muted autoplay></video>
+      <div class="frame"></div>
+      <div class="hint">Karte in den Rahmen legen · Name oben, Nummer unten</div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn grow" id="btnShot">📷 Scannen</button>
+      <label class="btn sec" style="margin:0;color:var(--ink)">Foto wählen
+        <input type="file" id="fileIn" accept="image/*" capture="environment" class="hidden">
+      </label>
+    </div>
+    <div id="scanStatus" class="mut" style="margin-top:8px"></div>
+
+    <div class="panel" style="margin-top:12px">
+      <form id="searchForm" class="row">
+        <input id="q" class="grow" placeholder="Name, z. B. Glurak (optional mit Nummer 4/102)">
+        <button class="btn small">Suchen</button>
+      </form>
+      <div class="mut" style="margin-top:6px">Erkannt: <span id="ocrOut">–</span></div>
+    </div>
+    <div id="results"></div>
+  </section>
+
+  <!-- Sammlung -->
+  <section id="vColl" class="hidden">
+    <div class="stat" style="margin-bottom:12px">
+      <div><span class="mut">Gesamtwert (Trend)</span><b id="sumVal">–</b></div>
+      <div><span class="mut">Karten</span><b id="sumCnt">–</b></div>
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <input id="fText" class="grow" placeholder="Suchen…" style="flex-basis:160px">
+      <select id="fOwner" style="width:auto"></select>
+      <select id="fSort" style="width:auto">
+        <option value="value">Wert ↓</option>
+        <option value="new">Neueste</option>
+        <option value="name">Name</option>
+        <option value="set">Set</option>
+      </select>
+    </div>
+    <div id="collList" class="grid"></div>
+    <p id="collEmpty" class="mut hidden">Noch keine Karten. Scanne deine erste Karte!</p>
+  </section>
+</main>
+
+<nav id="nav" class="hidden">
+  <button data-v="vScan" class="on">Scannen</button>
+  <button data-v="vColl">Sammlung</button>
+</nav>
+
+<div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
