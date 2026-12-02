@@ -26,7 +26,9 @@ function fixImages(root) {
     };
   });
 }
-const CONDS = ["M", "NM", "EX", "GD", "LP", "PL", "PO"];
+const CONDS = [["M", "Mint – neuwertig"], ["NM", "Near Mint – nahezu neuwertig"], ["EX", "Excellent – sehr gut"], ["GD", "Good – gut"], ["LP", "Light Played – leicht bespielt"], ["PL", "Played – bespielt"], ["PO", "Poor – stark bespielt"]];
+const REGIONS = [["Kanto", 1, 151], ["Johto", 152, 251], ["Hoenn", 252, 386], ["Sinnoh", 387, 493], ["Einall", 494, 649], ["Kalos", 650, 721], ["Alola", 722, 809], ["Galar", 810, 898], ["Hisui", 899, 905], ["Paldea", 906, 1025]];
+let history = [], collTab = "sCards";
 
 let me = null, members = [], coll = [], setsCache = null, ocrWorker = null, stream = null;
 
@@ -247,7 +249,7 @@ function editFields(e) {
     <label>Variante</label>
     <select id="eVar"><option value="normal" ${e.variant !== "holo" ? "selected" : ""}>Normal</option><option value="holo" ${e.variant === "holo" ? "selected" : ""}>Holo / Reverse Holo</option></select>
     <div class="row">
-      <div class="grow"><label>Zustand</label><select id="eCond">${CONDS.map((c) => `<option ${c === (e.condition || "NM") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+      <div class="grow"><label>Zustand</label><select id="eCond">${CONDS.map(([c, t]) => `<option value="${c}" ${c === (e.condition || "NM") ? "selected" : ""}>${c} – ${t}</option>`).join("")}</select></div>
       <div class="grow"><label>Anzahl</label><input id="eQty" type="number" min="1" value="${esc(e.quantity || 1)}"></div>
     </div>
     <label>Gehört</label><select id="eOwner">${ownerOptions(e.owner || "Gemeinsam")}</select>
@@ -279,7 +281,7 @@ async function openNew(id) {
       const v = $("eVar").value, p = pickPrice(c, v);
       const row = {
         tcgdex_id: c.id, name: c.name, set_name: c.set?.name, local_id: c.localId, set_total: c.set?.cardCount?.official ?? null,
-        rarity: c.rarity || null, image: c.image || null, variant: v, condition: $("eCond").value,
+        rarity: c.rarity || null, image: c.image || null, variant: v, dex_ids: c.dexId || [], category: c.category || null, condition: $("eCond").value,
         quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null,
         price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString()
       };
@@ -289,7 +291,7 @@ async function openNew(id) {
       if (error) throw error;
       closeModal(); status(`„${c.name}“ wurde hinzugefügt ✓`);
       $("results").innerHTML = "";
-      loadColl();
+      await loadColl(); snapshot("add", c.name);
     } catch (e) { $("eMsg").innerHTML = `<div class="msg">${esc(e.message)}</div>`; $("save").disabled = false; }
   };
 }
@@ -330,7 +332,7 @@ async function openEntry(e) {
     if ($("del").dataset.sure !== "1") { $("del").dataset.sure = "1"; $("del").textContent = "Wirklich löschen?"; return; }
     if (e.photo_path) await sb.storage.from("photos").remove([e.photo_path]);
     await sb.from("collection").delete().eq("id", e.id);
-    closeModal(); loadColl();
+    closeModal(); await loadColl(); snapshot("del", e.name);
   };
 }
 
@@ -354,6 +356,8 @@ async function loadColl() {
   if (error) { $("collList").innerHTML = `<div class="msg">${esc(error.message)}</div>`; return; }
   coll = data || [];
   renderColl();
+  if (!$("vValue").classList.contains("hidden")) renderValue();
+  if (collTab !== "sCards" && !$("vColl").classList.contains("hidden")) renderTab();
 }
 function renderColl() {
   const t = norm($("fText").value), o = $("fOwner").value, s = $("fSort").value;
@@ -379,7 +383,7 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
-  await sb.from("collection").update({ price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
+  await sb.from("collection").update({ price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
   const b = $("btnRefresh"); if (b.disabled) return; b.disabled = true;
@@ -387,13 +391,149 @@ $("btnRefresh").onclick = async () => {
   let i = 0;
   for (const e of coll) { b.textContent = `${++i}/${coll.length}`; await refreshOne(e); await sleep(120); }
   b.textContent = "Preise ↻"; b.disabled = false;
-  loadColl(); show("vColl");
+  await loadColl(); await snapshot("refresh"); show("vValue");
   void ids;
 };
 
+/* ---------- Wert-Verlauf ---------- */
+const totalValue = () => coll.reduce((a, e) => a + (e.price_trend || 0) * e.quantity, 0);
+const totalCards = () => coll.reduce((a, e) => a + e.quantity, 0);
+async function snapshot(kind, note = null) {
+  await sb.from("value_history").insert({ kind, note, total: Math.round(totalValue() * 100) / 100, cards: totalCards() });
+  if (!$("vValue").classList.contains("hidden")) loadHistory();
+}
+async function loadHistory() {
+  const { data } = await sb.from("value_history").select("*").order("taken_at", { ascending: true }).limit(2000);
+  history = data || [];
+  renderValue();
+}
+const fmtD = (d) => new Date(d).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit" });
+const fmtDT = (d) => new Date(d).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const dayKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}`; };
+function renderValue() {
+  $("vSum").textContent = eur(totalValue());
+  $("vCnt").textContent = totalCards();
+  const refs = history.filter((h) => h.kind === "refresh");
+  $("vUpd").textContent = refs.length ? " · Preise vom " + fmtDT(refs[refs.length - 1].taken_at) : " · Preise noch nie komplett aktualisiert";
+  if (refs.length >= 2) {
+    const d = refs[refs.length - 1].total - refs[refs.length - 2].total;
+    $("vDelta").textContent = ` ${d >= 0 ? "▲" : "▼"} ${eur(Math.abs(d))} seit letzter Aktualisierung`;
+  } else $("vDelta").textContent = "";
+  // Verlauf
+  const lab = { refresh: "Preise aktualisiert", add: "Hinzugefügt", del: "Entfernt" };
+  $("histList").innerHTML = history.length ? history.slice().reverse().slice(0, 30).map((h) => `
+    <div class="li"><span><b>${esc(lab[h.kind] || h.kind)}</b>${h.note ? " · " + esc(h.note) : ""}<br><span class="mut">${esc(fmtDT(h.taken_at))} · ${esc(h.cards)} Karten</span></span><span class="v">${eur(h.total)}</span></div>`).join("")
+    : '<p class="mut">Noch kein Verlauf. Er beginnt mit der nächsten hinzugefügten Karte oder „Preise ↻“.</p>';
+  // Top-Liste
+  const top = coll.filter((e) => (e.price_trend || 0) >= 10).sort((a, b) => b.price_trend - a.price_trend);
+  $("topList").innerHTML = top.length ? top.map((e) => `
+    <button class="li" data-id="${esc(e.id)}"><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
+      <span><b>${esc(e.name)}</b>${e.quantity > 1 ? " ×" + esc(e.quantity) : ""}<br><span class="mut">${esc(e.set_name)} · ${esc(e.local_id)} · ${esc(e.condition)}</span></span>
+      <span class="v">${eur(e.price_trend)}</span></button>`).join("") : '<p class="mut">Noch keine Karte über 10 €.</p>';
+  fixImages($("topList"));
+  $("topList").querySelectorAll(".li").forEach((b) => b.onclick = () => openEntry(coll.find((x) => x.id === b.dataset.id)));
+  drawChart();
+}
+function drawChart() {
+  const svg = $("chart"), W = svg.clientWidth, H = svg.clientHeight;
+  if (!W) return;
+  if (history.length < 1) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="currentColor" opacity=".5" font-size="14">Noch keine Daten</text>`; return; }
+  const pad = { l: 52, r: 10, t: 10, b: 26 };
+  const now = Date.now();
+  const t0 = Math.min(new Date(history[0].taken_at).getTime(), now - 864e5), t1 = now;
+  const maxV = Math.max(1, ...history.map((h) => +h.total)) * 1.1;
+  const x = (t) => pad.l + (t - t0) / (t1 - t0 || 1) * (W - pad.l - pad.r);
+  const y = (v) => pad.t + (1 - v / maxV) * (H - pad.t - pad.b);
+  // neue Karten je Tag (aus der Sammlung)
+  const perDay = {};
+  coll.forEach((e) => { const k = dayKey(e.created_at); perDay[k] = (perDay[k] || 0) + e.quantity; });
+  const maxN = Math.max(1, ...Object.values(perDay));
+  const bw = Math.max(3, Math.min(14, (W - pad.l - pad.r) / Math.max(10, (t1 - t0) / 864e5) * 0.7));
+  const bars = Object.entries(perDay).map(([k, n]) => {
+    const [Y, M, D] = k.split("-").map(Number); const t = new Date(Y, M - 1, D, 12).getTime();
+    if (t < t0) return "";
+    const h = n / maxN * (H - pad.t - pad.b) * 0.35;
+    return `<rect x="${x(t) - bw / 2}" y="${H - pad.b - h}" width="${bw}" height="${h}" fill="currentColor" opacity=".18"><title>${n} Karten am ${fmtD(t)}</title></rect>`;
+  }).join("");
+  const pts = history.map((h) => [x(new Date(h.taken_at).getTime()), y(+h.total), h]);
+  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const ticks = [0, 0.5, 1].map((f) => { const v = maxV / 1.1 * f; return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".1"/><text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="currentColor" opacity=".6">${Math.round(v)} €</text>`; }).join("");
+  const xl = `<text x="${pad.l}" y="${H - 6}" font-size="11" fill="currentColor" opacity=".6">${fmtD(t0)}</text><text x="${W - pad.r}" y="${H - 6}" text-anchor="end" font-size="11" fill="currentColor" opacity=".6">heute</text>`;
+  const dots = pts.map((p, i) => p[2].kind === "del" ? "" : `<circle data-i="${i}" cx="${p[0]}" cy="${p[1]}" r="${p[2].kind === "refresh" ? 5 : 3.5}" fill="${p[2].kind === "refresh" ? "var(--red)" : "var(--ok)"}" stroke="var(--card)" stroke-width="1.5"/>`).join("");
+  svg.innerHTML = ticks + bars + `<path d="${line}" fill="none" stroke="var(--red)" stroke-width="2.5" stroke-linejoin="round"/>` + dots + xl;
+  svg.querySelectorAll("circle").forEach((c) => c.onclick = () => {
+    const h = history[+c.dataset.i];
+    $("chartTip").textContent = `${fmtDT(h.taken_at)} · ${h.kind === "refresh" ? "Preise aktualisiert" : "Hinzugefügt: " + (h.note || "")} · ${eur(h.total)} · ${h.cards} Karten`;
+  });
+}
+const chartRO = new ResizeObserver(() => drawChart()); chartRO.observe($("chartBox"));
+
+/* ---------- Sammlung: Sets & Pokédex ---------- */
+document.querySelectorAll("#seg button").forEach((b) => b.onclick = () => {
+  collTab = b.dataset.s;
+  document.querySelectorAll("#seg button").forEach((x) => x.classList.toggle("on", x === b));
+  ["sCards", "sSets", "sDex"].forEach((id) => $(id).classList.toggle("hidden", id !== collTab));
+  renderTab();
+});
+function renderTab() { if (collTab === "sSets") renderSets(); else if (collTab === "sDex") renderDex(); }
+const setDetail = {};
+async function renderSets() {
+  const sets = await getSets().catch(() => ({}));
+  const by = {};
+  coll.forEach((e) => { const id = setIdOf(e.tcgdex_id); (by[id] = by[id] || { ids: new Set(), cards: 0, value: 0 }); by[id].ids.add(e.tcgdex_id); by[id].cards += e.quantity; by[id].value += (e.price_trend || 0) * e.quantity; });
+  const list = Object.entries(by).map(([id, d]) => ({ id, ...d, name: sets[id]?.name || id, total: sets[id]?.cardCount?.total, official: sets[id]?.cardCount?.official }))
+    .sort((a, b) => b.ids.size / (b.total || 999) - a.ids.size / (a.total || 999));
+  $("sSets").innerHTML = list.length ? '<p class="mut">Verschiedene Karten je Set. Tippe auf ein Set, um fehlende Karten zu sehen.</p>' + list.map((s) => `
+    <div class="grp" data-id="${esc(s.id)}" role="button" tabindex="0">
+      <div class="h"><b>${esc(s.name)}</b><span>${s.ids.size} / ${esc(s.total ?? "?")}</span></div>
+      <div class="bar"><i style="width:${s.total ? Math.min(100, s.ids.size / s.total * 100) : 0}%"></i></div>
+      <div class="mut" style="margin-top:4px">${s.cards} Karten insgesamt · Wert ${eur(s.value)}${s.official && s.total !== s.official ? ` · offiziell ${s.official}, mit Geheimkarten ${s.total}` : ""}</div>
+      <div class="det"></div>
+    </div>`).join("") : '<p class="mut">Noch keine Karten.</p>';
+  $("sSets").querySelectorAll(".grp").forEach((g) => g.onclick = (ev) => { if (ev.target.closest(".mini")) return; toggleSet(g, by[g.dataset.id].ids); });
+}
+async function toggleSet(g, owned) {
+  const det = g.querySelector(".det");
+  if (det.innerHTML) { det.innerHTML = ""; return; }
+  det.innerHTML = '<p class="mut"><span class="spin"></span> Lade Set…</p>';
+  try {
+    const s = setDetail[g.dataset.id] || (setDetail[g.dataset.id] = await api("sets/" + encodeURIComponent(g.dataset.id)));
+    const cards = s?.cards || [];
+    const miss = cards.filter((c) => !owned.has(c.id)).length;
+    det.innerHTML = `<div class="mut" style="margin-top:8px">${miss} fehlen · <label style="display:inline;margin:0"><input type="checkbox" class="onlyMiss" style="width:auto;min-height:0"> nur fehlende</label></div><div class="mini">` +
+      cards.map((c) => `<div class="${owned.has(c.id) ? "" : "no"}" data-own="${owned.has(c.id) ? 1 : 0}"><img loading="lazy" alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}">${esc(c.localId)}</div>`).join("") + "</div>";
+    fixImages(det);
+    det.querySelector(".onlyMiss").onchange = (ev) => det.querySelectorAll(".mini > div").forEach((d) => d.style.display = ev.target.checked && d.dataset.own === "1" ? "none" : "");
+    det.querySelector("label").onclick = (ev) => ev.stopPropagation();
+  } catch { det.innerHTML = '<p class="mut">Set konnte nicht geladen werden.</p>'; }
+}
+function renderDex() {
+  const species = new Map(); let other = 0, unknown = 0;
+  coll.forEach((e) => {
+    const ids = e.dex_ids || [];
+    if (!ids.length) { if (e.category && e.category !== "Pokemon" && e.category !== "Pokémon") other += e.quantity; else unknown += e.quantity; return; }
+    ids.forEach((d) => { const s = species.get(d) || { cards: 0, names: new Set() }; s.cards += e.quantity; s.names.add(e.name); species.set(d, s); });
+  });
+  const total = REGIONS.reduce((a, r) => a + r[2] - r[1] + 1, 0);
+  let html = `<div class="stat" style="margin-bottom:12px"><div><span class="mut">Pokémon-Arten</span><b>${species.size} / ${total}</b></div><div><span class="mut">Trainer & Energie</span><b>${other}</b></div></div>`;
+  if (unknown) html += `<p class="msg">${unknown} Karten haben noch keine Pokédex-Daten. Tippe einmal oben auf „Preise ↻“, dann werden sie ergänzt.</p>`;
+  html += REGIONS.map(([n, a, b]) => {
+    const own = [...species.entries()].filter(([d]) => d >= a && d <= b).sort((x, y) => x[0] - y[0]);
+    const cards = own.reduce((s, [, v]) => s + v.cards, 0), size = b - a + 1;
+    return `<div class="grp" role="button" tabindex="0"><div class="h"><b>${n}</b><span>${own.length} / ${size}</span></div>
+      <div class="bar"><i style="width:${own.length / size * 100}%"></i></div>
+      <div class="mut" style="margin-top:4px">${cards} Karten · Nr. ${a}–${b}</div>
+      <div class="det hidden" style="margin-top:8px;font-size:14px">${own.length ? own.map(([d, v]) => `#${String(d).padStart(4, "0")} ${esc([...v.names][0])}${v.cards > 1 ? ` <span class="mut">(${v.cards})</span>` : ""}`).join("<br>") : '<span class="mut">Noch keine.</span>'}</div></div>`;
+  }).join("");
+  $("sDex").innerHTML = html;
+  $("sDex").querySelectorAll(".grp").forEach((g) => g.onclick = () => g.querySelector(".det").classList.toggle("hidden"));
+}
+
 /* ---------- Navigation & Login ---------- */
 function show(v) {
-  ["vScan", "vColl"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
+  ["vScan", "vColl", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
+  if (v === "vValue") loadHistory();
+  if (v === "vColl") renderTab();
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
   if (v === "vScan") startCam(); else stopCam();
   try { localStorage.setItem("view", v); } catch {}
@@ -405,7 +545,7 @@ async function enter(session) {
   const inApp = !!me;
   $("vLogin").classList.toggle("hidden", inApp);
   ["nav", "btnLogout", "btnRefresh"].forEach((id) => $(id).classList.toggle("hidden", !inApp));
-  if (!inApp) { stopCam(); ["vScan", "vColl"].forEach((x) => $(x).classList.add("hidden")); return; }
+  if (!inApp) { stopCam(); ["vScan", "vColl", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
   const { data, error } = await sb.from("members").select("user_id,display_name");
   if (error || !data?.length) {
     $("vLogin").classList.remove("hidden");
