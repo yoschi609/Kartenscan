@@ -177,9 +177,19 @@ function openSettings() {
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
-    <div class="row" style="margin-top:14px"><button class="btn grow" id="sSave">Speichern</button>${aiKey ? '<button class="btn danger" id="sDel">Schlüssel löschen</button>' : ""}<button class="btn sec" id="x">Schließen</button></div>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="sSave">Speichern</button><button class="btn sec" id="sTest">KI testen</button>${aiKey ? '<button class="btn danger" id="sDel">Schlüssel löschen</button>' : ""}<button class="btn sec" id="x">Schließen</button></div>
     <div id="sMsg"></div>`);
   $("x").onclick = closeModal;
+  $("sTest").onclick = async () => {
+    const key = $("sKey").value.trim() || aiKey, model = $("sModel").value.trim() || aiModel;
+    if (!key) { $("sMsg").innerHTML = '<div class="msg">Kein Schlüssel eingetragen.</div>'; return; }
+    $("sMsg").innerHTML = '<p class="mut"><span class="spin"></span> Teste…</p>';
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify({ contents: [{ parts: [{ text: "Antworte nur mit: OK" }] }] }) });
+      const t = await r.text();
+      $("sMsg").innerHTML = r.ok ? '<div class="msg" style="background:rgba(31,138,76,.15)">KI funktioniert ✓</div>' : `<div class="msg">Fehler ${r.status}: ${esc(t.slice(0, 300))}</div>`;
+    } catch (e) { $("sMsg").innerHTML = `<div class="msg">Keine Verbindung: ${esc(e.message)}</div>`; }
+  };
   $("sSave").onclick = async () => {
     const rows = [{ key: "gemini_model", value: $("sModel").value.trim() || "gemini-flash-latest" }];
     if ($("sKey").value.trim()) rows.push({ key: "gemini_key", value: $("sKey").value.trim() });
@@ -262,13 +272,14 @@ async function runScan(source) {
   $("results").innerHTML = "";
   try {
     const card = cardCanvas(source); card.dataset.card = "1";
-    let name = "", number = null, nameEn = "";
+    let name = "", number = null, nameEn = "", how = "Texterkennung", aiErr = "";
+    if (!aiKey) await loadSettings().catch(() => {});
     if (aiKey) {
-      try { status("KI erkennt die Karte…", true); ({ name, number, nameEn } = await aiRecognize(card)); }
-      catch (e) { status("KI nicht erreichbar (" + e.message + ") – nutze Texterkennung…", true); }
-    }
-    if (!name && !number) ({ name, number } = await recognize(card));
-    $("ocrOut").textContent = [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ");
+      try { status("KI erkennt die Karte…", true); ({ name, number, nameEn } = await aiRecognize(card)); how = "KI"; }
+      catch (e) { aiErr = e.message; status("KI-Fehler – nutze Texterkennung…", true); }
+    } else aiErr = "kein Gemini-Schlüssel gespeichert (⚙)";
+    if (!name && !number) { how = "Texterkennung"; ({ name, number } = await recognize(card)); }
+    $("ocrOut").textContent = `[${how}] ` + [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ") + (aiErr ? " — KI: " + aiErr : "");
     $("q").value = [name, number ? number.num + (number.total ? "/" + number.total : "") : ""].filter(Boolean).join(" ");
     status("Suche passende Karten…", true);
     let list = await findCandidates(name, number);
