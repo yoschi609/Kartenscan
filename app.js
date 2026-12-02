@@ -9,6 +9,23 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const eur = (n) => (n == null || isNaN(n)) ? "–" : Number(n).toLocaleString("de-DE", { style: "currency", currency: "EUR" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const img = (base, q = "low") => base ? `${base}/${q}.webp` : "";
+// Bild nachladen, wenn TCGdex für die deutsche Karte kein Bild hat
+const enImgCache = {};
+async function enImage(id) {
+  if (!(id in enImgCache)) enImgCache[id] = api("cards/" + encodeURIComponent(id), "en").then((c) => c?.image || null).catch(() => null);
+  return enImgCache[id];
+}
+function fixImages(root) {
+  root.querySelectorAll("img[data-cid]").forEach(async (el) => {
+    const q = el.dataset.q || "low";
+    const tryEn = async () => { el.onerror = null; const u = await enImage(el.dataset.cid); if (u) el.src = img(u, q); };
+    if (!el.getAttribute("src")) return tryEn();
+    el.onerror = () => {
+      const s = el.getAttribute("src");
+      if (s.includes("/de/")) { el.onerror = tryEn; el.src = s.replace("/de/", "/en/"); } else tryEn();
+    };
+  });
+}
 const CONDS = ["M", "NM", "EX", "GD", "LP", "PL", "PO"];
 
 let me = null, members = [], coll = [], setsCache = null, ocrWorker = null, stream = null;
@@ -34,8 +51,12 @@ const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf("-"));
 async function getCard(id) {
   const c = await api("cards/" + encodeURIComponent(id));
   if (!c) return null;
-  if (!c.pricing?.cardmarket) {
-    try { const en = await api("cards/" + encodeURIComponent(id), "en"); if (en?.pricing?.cardmarket) c.pricing = en.pricing; } catch {}
+  if (!c.pricing?.cardmarket || !c.image) {
+    try {
+      const en = await api("cards/" + encodeURIComponent(id), "en");
+      if (!c.pricing?.cardmarket && en?.pricing?.cardmarket) c.pricing = en.pricing;
+      if (!c.image && en?.image) c.image = en.image;
+    } catch {}
   }
   return c;
 }
@@ -149,9 +170,10 @@ function renderCandidates(list) {
   if (!list.length) { box.innerHTML = '<p class="mut">Keine passende Karte gefunden. Versuche es mit besserem Licht oder suche per Name.</p>'; return; }
   box.innerHTML = '<p class="mut">Tippe auf die richtige Karte:</p>' + list.map((c, i) => `
     <button class="cand" data-i="${i}">
-      <img loading="lazy" alt="" src="${esc(img(c.image))}">
+      <img loading="lazy" alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}">
       <span class="grow"><b>${esc(c.name)}</b><br><span class="mut">${esc(c.setName)} · ${esc(c.localId)}${c.setTotal ? "/" + esc(c.setTotal) : ""}</span></span>
     </button>`).join("");
+  fixImages(box);
   box.querySelectorAll(".cand").forEach((b) => b.onclick = () => openNew(list[+b.dataset.i].id));
 }
 
@@ -203,7 +225,7 @@ $("searchForm").onsubmit = async (e) => {
 };
 
 /* ---------- Dialoge ---------- */
-function openModal(html) { $("sheet").innerHTML = html; $("modal").classList.remove("hidden"); }
+function openModal(html) { $("sheet").innerHTML = html; fixImages($("sheet")); $("modal").classList.remove("hidden"); }
 function closeModal() { $("modal").classList.add("hidden"); $("sheet").innerHTML = ""; }
 $("modal").onclick = (e) => { if (e.target.id === "modal") closeModal(); };
 const cmLink = (name) => `https://www.cardmarket.com/de/Pokemon/Products/Search?searchString=${encodeURIComponent(name)}`;
@@ -241,7 +263,7 @@ async function openNew(id) {
     $("pt").innerHTML = priceTable(c, v);
   };
   openModal(`
-    <img class="big" alt="" src="${esc(img(c.image, "high"))}">
+    <img class="big" alt="" data-q="high" data-cid="${esc(c.id)}" src="${esc(img(c.image, "high"))}">
     <h2 style="margin:0">${esc(c.name)}</h2>
     <p class="mut" style="margin-top:2px">${esc(c.set?.name)} · ${esc(c.localId)}/${esc(c.set?.cardCount?.official ?? "?")} ${c.rarity ? "· " + esc(c.rarity) : ""}</p>
     <div id="pt"></div>
@@ -275,7 +297,7 @@ async function openEntry(e) {
   let photoUrl = "";
   if (e.photo_path) { const { data } = await sb.storage.from("photos").createSignedUrl(e.photo_path, 3600); photoUrl = data?.signedUrl || ""; }
   openModal(`
-    <img class="big" alt="" src="${esc(img(e.image, "high"))}">
+    <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
     <h2 style="margin:0">${esc(e.name)}</h2>
     <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}</p>
     <table class="prices">
@@ -343,11 +365,12 @@ function renderColl() {
   $("collEmpty").classList.toggle("hidden", coll.length > 0);
   $("collList").innerHTML = list.map((e) => `
     <button class="tile" data-id="${esc(e.id)}">
-      <img loading="lazy" alt="" src="${esc(img(e.image))}">
+      <img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
       <b>${esc(e.name)}${e.quantity > 1 ? " ×" + esc(e.quantity) : ""}</b>
       <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(e.condition)}${e.variant === "holo" ? " · Holo" : ""}</span>
       <span class="p">${eur(e.price_trend)}</span>
     </button>`).join("");
+  fixImages($("collList"));
   $("collList").querySelectorAll(".tile").forEach((b) => b.onclick = () => openEntry(coll.find((x) => x.id === b.dataset.id)));
 }
 ["fText", "fOwner", "fSort"].forEach((id) => $(id).addEventListener("input", renderColl));
@@ -356,7 +379,7 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
-  await sb.from("collection").update({ price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString() }).eq("id", e.id);
+  await sb.from("collection").update({ price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
   const b = $("btnRefresh"); if (b.disabled) return; b.disabled = true;
