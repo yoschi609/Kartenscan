@@ -159,12 +159,21 @@ async function aiRecognize(canvas) {
   const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
   const prompt = `Das Foto zeigt eine Pokémon-Sammelkarte (meist deutsch). Lies die Karte genau ab und antworte NUR mit JSON:
 {"name":"Kartenname genau wie aufgedruckt, ohne KP/Stufe","name_en":"englischer Name des Pokémon/der Karte","number":"Kartennummer links vom Schrägstrich, z. B. 136 oder TG05 oder SV045","total":"Zahl rechts vom Schrägstrich oder leer","set_code":"Set-Kürzel falls aufgedruckt (z. B. PAL, SVI) sonst leer"}`;
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(aiModel)}:generateContent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0 } })
-  });
-  if (!r.ok) { const t = await r.text(); throw new Error("KI " + r.status + ": " + t.slice(0, 160)); }
+  // Bei Überlastung (503/429) oder unbekanntem Modell (404) automatisch Ausweich-Modelle probieren
+  const models = [...new Set([aiModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-lite-latest"])];
+  const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0 } });
+  let r, lastErr = "";
+  for (const m of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey }, body });
+      if (r.ok) break;
+      lastErr = `KI ${r.status} (${m})`;
+      if (r.status !== 503 && r.status !== 429) break;
+      await sleep(800);
+    }
+    if (r.ok || ![503, 429, 404].includes(r.status)) break;
+  }
+  if (!r.ok) { const t = await r.text(); throw new Error(lastErr + ": " + t.slice(0, 160)); }
   const j = await r.json();
   const txt = j.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "{}";
   const o = JSON.parse(txt.replace(/^```json|```$/g, "").trim());
@@ -173,7 +182,7 @@ async function aiRecognize(canvas) {
   return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 5</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 6</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
