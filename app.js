@@ -41,18 +41,18 @@ async function api(path, lang = LANG) {
 }
 async function getSets() {
   if (setsCache) return setsCache;
-  try { const c = JSON.parse(localStorage.getItem("sets_" + LANG) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return (setsCache = c.d); } catch {}
-  const list = (await api("sets")) || [];
-  setsCache = Object.fromEntries(list.map((s) => [s.id, s]));
-  try { localStorage.setItem("sets_" + LANG, JSON.stringify({ t: Date.now(), d: setsCache })); } catch {}
+  try { const c = JSON.parse(localStorage.getItem("sets2_" + LANG) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return (setsCache = c.d); } catch {}
+  const [de, en] = await Promise.all([api("sets").catch(() => []), LANG === "en" ? [] : api("sets", "en").catch(() => [])]);
+  setsCache = Object.fromEntries([...(en || []), ...(de || [])].map((s) => [s.id, s])); // deutsche Namen haben Vorrang
+  try { localStorage.setItem("sets2_" + LANG, JSON.stringify({ t: Date.now(), d: setsCache })); } catch {}
   return setsCache;
 }
 const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf("-"));
 
 // Vollständige Karte + Cardmarket-Preise (Fallback auf englische Daten, falls die deutsche Antwort keine Preise hat)
 async function getCard(id) {
-  const c = await api("cards/" + encodeURIComponent(id));
-  if (!c) return null;
+  let c = await api("cards/" + encodeURIComponent(id)).catch(() => null);
+  if (!c) { c = await api("cards/" + encodeURIComponent(id), "en"); if (c) c.langFallback = true; return c; }
   if (!c.pricing?.cardmarket || !c.image) {
     try {
       const en = await api("cards/" + encodeURIComponent(id), "en");
@@ -148,9 +148,9 @@ async function loadSettings() {
   const { data } = await sb.from("app_settings").select("key,value");
   const m = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
   aiKey = m.gemini_key || null;
-  aiModel = m.gemini_model || "gemini-flash-latest";
+  aiModel = m.gemini_model || "gemini-2.5-flash-lite";
 }
-let aiModel = "gemini-flash-latest";
+let aiModel = "gemini-2.5-flash-lite";
 async function aiRecognize(canvas) {
   const s = Math.min(1, 900 / Math.max(canvas.width, canvas.height));
   const c = document.createElement("canvas");
@@ -159,20 +159,26 @@ async function aiRecognize(canvas) {
   const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
   const prompt = `Das Foto zeigt eine Pokémon-Sammelkarte (meist deutsch). Lies die Karte genau ab und antworte NUR mit JSON:
 {"name":"Kartenname genau wie aufgedruckt, ohne KP/Stufe","name_en":"englischer Name des Pokémon/der Karte","number":"Kartennummer links vom Schrägstrich, z. B. 136 oder TG05 oder SV045","total":"Zahl rechts vom Schrägstrich oder leer","set_code":"Set-Kürzel falls aufgedruckt (z. B. PAL, SVI) sonst leer"}`;
-  // Bei Überlastung (503/429) oder unbekanntem Modell (404) automatisch Ausweich-Modelle probieren
-  const models = [...new Set([aiModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-lite-latest"])];
-  const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0 } });
-  let r, lastErr = "";
+  // Modelle nacheinander probieren, jedes höchstens 12 s; bei Überlastung sofort zum nächsten
+  const models = [...new Set([aiModel, "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-lite-latest"])];
+  const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0, thinkingConfig: { thinkingBudget: 0 } } });
+  let r = null, lastErr = "";
   for (const m of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey }, body });
-      if (r.ok) break;
+    status(`KI erkennt die Karte (${m})…`, true);
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 12000);
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey }, body, signal: ctl.signal });
+      if (r.ok) { if (m !== aiModel) aiModel = m; break; }
       lastErr = `KI ${r.status} (${m})`;
-      if (r.status !== 503 && r.status !== 429) break;
-      await sleep(800);
-    }
-    if (r.ok || ![503, 429, 404].includes(r.status)) break;
+      if (r.status === 400) { // manche Modelle kennen thinkingConfig nicht → ohne erneut
+        const r2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey }, body: body.replace(',"thinkingConfig":{"thinkingBudget":0}', ""), signal: ctl.signal });
+        if (r2.ok) { r = r2; aiModel = m; break; }
+      }
+      if (![503, 429, 404, 500].includes(r.status)) break;
+    } catch (e) { lastErr = `KI Zeitüberschreitung (${m})`; r = null; }
+    finally { clearTimeout(to); }
   }
+  if (!r) throw new Error(lastErr);
   if (!r.ok) { const t = await r.text(); throw new Error(lastErr + ": " + t.slice(0, 160)); }
   const j = await r.json();
   const txt = j.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "{}";
@@ -182,7 +188,7 @@ async function aiRecognize(canvas) {
   return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 6</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 8</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -223,32 +229,35 @@ function sim(a, b) {
   if (a.includes(b) || b.includes(a)) return 0.9 + 0.1 * Math.min(a.length, b.length) / Math.max(a.length, b.length);
   return 1 - lev(a, b) / Math.max(a.length, b.length);
 }
-async function findCandidates(name, number, lang = LANG) {
+async function findCandidates(name, number, nameEn = "") {
   const sets = await getSets();
   const found = new Map();
-  const add = (arr) => (arr || []).forEach((c) => found.set(c.id, c));
+  const add = (arr) => (arr || []).forEach((c) => { if (!found.has(c.id)) found.set(c.id, c); });
   const jobs = [];
+  const q = (path, lang) => jobs.push(api(path, lang).then(add).catch(() => {}));
   if (number?.num) {
     const raw = number.num, digits = raw.replace(/^[A-Z]+/, ""), pre = raw.slice(0, raw.length - digits.length);
     const variants = new Set([raw, pre + String(parseInt(digits, 10)), pre + digits.padStart(3, "0"), pre + digits.padStart(2, "0")]);
-    for (const v of variants) jobs.push(api("cards?localId=eq:" + encodeURIComponent(v)).then(add).catch(() => {}));
+    for (const v of variants) { q("cards?localId=eq:" + encodeURIComponent(v), LANG); q("cards?localId=eq:" + encodeURIComponent(v), "en"); }
+    q("cards?localId=" + encodeURIComponent(digits), "en"); // Sicherheitsnetz ohne eq:-Filter (enthält-Suche, wird unten gefiltert)
   }
   if (name && name.length >= 3) {
-    jobs.push(api("cards?name=" + encodeURIComponent(name), lang).then(add).catch(() => {}));
+    q("cards?name=" + encodeURIComponent(name), LANG);
     const first = name.split(" ")[0];
-    if (first.length >= 4 && first !== name) jobs.push(api("cards?name=" + encodeURIComponent(first), lang).then(add).catch(() => {}));
+    if (first.length >= 4 && first !== name) q("cards?name=" + encodeURIComponent(first), LANG);
   }
+  if (nameEn && nameEn.length >= 3) q("cards?name=" + encodeURIComponent(nameEn), "en");
   await Promise.all(jobs);
   const totalNum = number?.total && /^\d+$/.test(number.total) ? parseInt(number.total, 10) : null;
   const numDigits = number?.num ? parseInt(number.num.replace(/^[A-Z]+/, ""), 10) : null;
   return [...found.values()].map((c) => {
     const set = sets[setIdOf(c.id)];
-    let score = name ? sim(name, c.name) * 2 : 0;
+    let score = (name || nameEn) ? Math.max(sim(name, c.name), sim(nameEn, c.name)) * 2 : 0;
     const lid = parseInt(String(c.localId).replace(/^[A-Z]+/i, ""), 10);
     if (numDigits != null && lid === numDigits) score += 1.5;
     if (totalNum && set?.cardCount?.official === totalNum) score += 1.5;
     return { ...c, setName: set?.name || setIdOf(c.id), setTotal: set?.cardCount?.official, score };
-  }).sort((a, b) => b.score - a.score).slice(0, 15);
+  }).filter((c) => c.score >= 1.5 || !number).sort((a, b) => b.score - a.score).slice(0, 15);
 }
 function renderCandidates(list) {
   const box = $("results");
@@ -291,11 +300,7 @@ async function runScan(source) {
     $("ocrOut").textContent = `[${how}] ` + [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ") + (aiErr ? " — KI: " + aiErr : "");
     $("q").value = [name, number ? number.num + (number.total ? "/" + number.total : "") : ""].filter(Boolean).join(" ");
     status("Suche passende Karten…", true);
-    let list = await findCandidates(name, number);
-    if ((!list.length || list[0].score < 3) && nameEn) { // Fallback: englischer Name
-      const en = await findCandidates(nameEn, number, "en");
-      if (en.length && (!list.length || en[0].score > list[0].score)) list = en;
-    }
+    const list = await findCandidates(name, number, nameEn);
     status(list.length ? "" : "Nichts gefunden.");
     if (list.length && list[0].score >= 4.3 && (!list[1] || list[0].score - list[1].score > 0.8)) { status("Treffer!"); openNew(list[0].id); }
     renderCandidates(list);
