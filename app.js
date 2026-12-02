@@ -34,7 +34,8 @@ let me = null, members = [], coll = [], setsCache = null, ocrWorker = null, stre
 
 /* ---------- TCGdex ---------- */
 async function api(path, lang = LANG) {
-  const r = await fetch(`${API}/${lang}/${path}`);
+  let r;
+  try { r = await fetch(`${API}/${lang}/${path}`); } catch (e) { throw new Error("Netzwerk: " + e.message); }
   if (r.status === 404) return null;
   if (!r.ok) throw new Error("TCGdex " + r.status);
   return r.json();
@@ -188,7 +189,7 @@ async function aiRecognize(canvas) {
   return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 8</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 9</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -229,12 +230,14 @@ function sim(a, b) {
   if (a.includes(b) || b.includes(a)) return 0.9 + 0.1 * Math.min(a.length, b.length) / Math.max(a.length, b.length);
   return 1 - lev(a, b) / Math.max(a.length, b.length);
 }
+let lastDiag = "";
 async function findCandidates(name, number, nameEn = "") {
   const sets = await getSets();
   const found = new Map();
   const add = (arr) => (arr || []).forEach((c) => { if (!found.has(c.id)) found.set(c.id, c); });
   const jobs = [];
-  const q = (path, lang) => jobs.push(api(path, lang).then(add).catch(() => {}));
+  const diag = { ok: 0, err: [] };
+  const q = (path, lang) => jobs.push(api(path, lang).then((r) => { diag.ok++; add(r); }).catch((e) => diag.err.push(`${lang}/${path.split("?")[0]}: ${e.message}`)));
   if (number?.num) {
     const raw = number.num, digits = raw.replace(/^[A-Z]+/, ""), pre = raw.slice(0, raw.length - digits.length);
     const variants = new Set([raw, pre + String(parseInt(digits, 10)), pre + digits.padStart(3, "0"), pre + digits.padStart(2, "0")]);
@@ -246,8 +249,10 @@ async function findCandidates(name, number, nameEn = "") {
     const first = name.split(" ")[0];
     if (first.length >= 4 && first !== name) q("cards?name=" + encodeURIComponent(first), LANG);
   }
-  if (nameEn && nameEn.length >= 3) q("cards?name=" + encodeURIComponent(nameEn), "en");
+  if (name && name.length >= 3) q("cards?name=" + encodeURIComponent(name), "en"); // Name auch in englischen Daten
+  if (nameEn && nameEn.length >= 3 && nameEn !== name) q("cards?name=" + encodeURIComponent(nameEn), "en");
   await Promise.all(jobs);
+  lastDiag = `TCGdex: ${diag.ok} Antworten, ${found.size} Karten gefunden` + (diag.err.length ? `, ${diag.err.length} Fehler – ${diag.err[0]}` : "");
   const totalNum = number?.total && /^\d+$/.test(number.total) ? parseInt(number.total, 10) : null;
   const numDigits = number?.num ? parseInt(number.num.replace(/^[A-Z]+/, ""), 10) : null;
   return [...found.values()].map((c) => {
@@ -261,7 +266,7 @@ async function findCandidates(name, number, nameEn = "") {
 }
 function renderCandidates(list) {
   const box = $("results");
-  if (!list.length) { box.innerHTML = '<p class="mut">Keine passende Karte gefunden. Versuche es mit besserem Licht oder suche per Name.</p>'; return; }
+  if (!list.length) { box.innerHTML = '<p class="mut">Keine passende Karte gefunden. Versuche es mit besserem Licht oder suche per Name.</p><p class="mut" style="font-size:13px">' + esc(lastDiag) + "</p>"; return; }
   box.innerHTML = '<p class="mut">Tippe auf die richtige Karte:</p>' + list.map((c, i) => `
     <button class="cand" data-i="${i}">
       <img loading="lazy" alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}">
