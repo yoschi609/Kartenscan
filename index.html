@@ -49,6 +49,7 @@ nav button.on{color:var(--red)}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;cursor:pointer;text-align:left;color:inherit}
 .tile{position:relative}
 .lang{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#1f5fbf;color:#fff;font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.4);z-index:1}
+.qty{position:absolute;top:12px;right:12px;background:var(--red);color:#fff;font-size:12px;font-weight:700;padding:2px 7px;border-radius:10px;z-index:1}
 .lang.other{background:#b8860b}
 .lang.inl{position:static;transform:none;vertical-align:middle;margin-left:4px}
 .tile img{width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:8px;background:var(--line)}
@@ -232,9 +233,9 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=12"></script>
+<script src="config.js?v=13"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

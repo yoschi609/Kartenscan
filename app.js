@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 12</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 13</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -387,6 +387,7 @@ async function openNew(id) {
     <img class="big" alt="" data-q="high" data-cid="${esc(c.id)}" src="${esc(img(c.image, "high"))}">
     <h2 style="margin:0">${esc(c.name)}</h2>
     <p class="mut" style="margin-top:2px">${esc(c.set?.name)} · ${esc(c.localId)}/${esc(c.set?.cardCount?.official ?? "?")} ${c.rarity ? "· " + esc(c.rarity) : ""}</p>
+    ${(() => { const own = coll.filter((r) => r.tcgdex_id === c.id); const n = own.reduce((a, r) => a + r.quantity, 0); return n ? `<div class="msg" style="background:rgba(31,95,191,.12)">Schon ${n}× in der Sammlung (${esc(condShort(own))}). Gleiche Angaben werden zusammengezählt.</div>` : ""; })()}
     <div id="pt"></div>
     <a class="btn sec small" href="${esc(cmLink(c.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
     ${editFields({})}
@@ -405,8 +406,10 @@ async function openNew(id) {
         price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString()
       };
       const f = $("ePhoto").files[0];
-      if (f) row.photo_path = await uploadPhoto(f);
-      const { error } = await sb.from("collection").insert(row);
+      const same = !f && coll.find((r) => r.tcgdex_id === row.tcgdex_id && r.variant === row.variant && r.condition === row.condition && (r.language || "DE") === row.language && r.owner === row.owner);
+      let error;
+      if (same) ({ error } = await sb.from("collection").update({ quantity: same.quantity + row.quantity }).eq("id", same.id));
+      else { if (f) row.photo_path = await uploadPhoto(f); ({ error } = await sb.from("collection").insert(row)); }
       if (error) throw error;
       closeModal(); status(`„${c.name}“ wurde hinzugefügt ✓`);
       $("results").innerHTML = "";
@@ -479,24 +482,73 @@ async function loadColl() {
   if (!$("vHome").classList.contains("hidden")) renderHome();
   if (collTab !== "sCards" && !$("vColl").classList.contains("hidden")) renderTab();
 }
+// Gleiche Karte (gleiche TCGdex-ID = gleiches Set + Nummer) wird zu einer Kachel zusammengefasst
+function groupsOf(list) {
+  const g = new Map();
+  list.forEach((e) => { const x = g.get(e.tcgdex_id) || { id: e.tcgdex_id, rows: [], first: e }; x.rows.push(e); g.set(e.tcgdex_id, x); });
+  return [...g.values()].map((x) => ({ ...x, qty: x.rows.reduce((a, r) => a + r.quantity, 0), value: x.rows.reduce((a, r) => a + (r.price_trend || 0) * r.quantity, 0), newest: Math.max(...x.rows.map((r) => +new Date(r.created_at))) }));
+}
+const condShort = (rows) => { const m = {}; rows.forEach((r) => m[r.condition] = (m[r.condition] || 0) + r.quantity); return Object.entries(m).map(([c, n]) => n > 1 ? `${n}× ${c}` : c).join(", "); };
 function renderColl() {
   const t = norm($("fText").value), o = $("fOwner").value, s = $("fSort").value;
-  let list = coll.filter((e) => (!t || norm(e.name + e.set_name).includes(t)) && (!o || e.owner === o));
-  const val = (e) => (e.price_trend || 0) * e.quantity;
-  list.sort(s === "value" ? (a, b) => val(b) - val(a) : s === "name" ? (a, b) => a.name.localeCompare(b.name, "de") : s === "set" ? (a, b) => (a.set_name || "").localeCompare(b.set_name || "", "de") || parseInt(a.local_id) - parseInt(b.local_id) : () => 0);
-  $("sumVal").textContent = eur(list.reduce((a, e) => a + val(e), 0));
-  $("sumCnt").textContent = list.reduce((a, e) => a + e.quantity, 0);
+  const rows = coll.filter((e) => (!t || norm(e.name + e.set_name).includes(t)) && (!o || e.owner === o));
+  const list = groupsOf(rows);
+  list.sort(s === "value" ? (a, b) => b.value - a.value : s === "name" ? (a, b) => a.first.name.localeCompare(b.first.name, "de") : s === "set" ? (a, b) => (a.first.set_name || "").localeCompare(b.first.set_name || "", "de") || parseInt(a.first.local_id) - parseInt(b.first.local_id) : (a, b) => b.newest - a.newest);
+  $("sumVal").textContent = eur(list.reduce((a, g) => a + g.value, 0));
+  $("sumCnt").textContent = list.reduce((a, g) => a + g.qty, 0);
   $("collEmpty").classList.toggle("hidden", coll.length > 0);
-  $("collList").innerHTML = list.map((e) => `
-    <button class="tile" data-id="${esc(e.id)}">
-      <span class="lang ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span>
+  $("collList").innerHTML = list.map((g) => {
+    const e = g.first, langs = [...new Set(g.rows.map((r) => r.language || "DE"))];
+    return `
+    <button class="tile" data-g="${esc(g.id)}">
+      <span class="lang ${langs.length === 1 && langs[0] === "DE" ? "" : "other"}">${esc(langs.join("/"))}</span>
+      ${g.qty > 1 ? `<span class="qty">×${g.qty}</span>` : ""}
       <img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
-      <b>${esc(e.name)}${e.quantity > 1 ? " ×" + esc(e.quantity) : ""}</b>
-      <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(e.condition)}${e.variant === "holo" ? " · Holo" : ""}</span>
-      <span class="p">${eur(e.price_trend)}</span>
-    </button>`).join("");
+      <b>${esc(e.name)}</b>
+      <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(condShort(g.rows))}</span>
+      <span class="p">${eur(g.value)}</span>
+    </button>`;
+  }).join("");
   fixImages($("collList"));
-  $("collList").querySelectorAll(".tile").forEach((b) => b.onclick = () => openEntry(coll.find((x) => x.id === b.dataset.id)));
+  $("collList").querySelectorAll(".tile").forEach((b) => b.onclick = () => openGroup(b.dataset.g));
+}
+function openGroup(tid) {
+  const rows = coll.filter((r) => r.tcgdex_id === tid);
+  if (!rows.length) return closeModal();
+  if (rows.length === 1 && rows[0].quantity === 1) return openEntry(rows[0]);
+  const e = rows[0], qty = rows.reduce((a, r) => a + r.quantity, 0), val = rows.reduce((a, r) => a + (r.price_trend || 0) * r.quantity, 0);
+  const label = (c) => (CONDS.find(([k]) => k === c) || [c, ""])[1];
+  openModal(`
+    <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
+    <h2 style="margin:0">${esc(e.name)}</h2>
+    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} · ${qty} Stück · ${eur(val)}</p>
+    <h3 class="ph" style="margin-top:14px">Deine Exemplare</h3>
+    ${rows.map((r) => `
+      <div class="li">
+        <span class="lang inl ${(r.language || "DE") === "DE" ? "" : "other"}">${esc(r.language || "DE")}</span>
+        <button class="grow" data-edit="${esc(r.id)}" style="background:none;border:0;padding:0;text-align:left;color:inherit">
+          <b>${esc(r.condition)}</b> <span class="mut">${esc(label(r.condition))}</span><br>
+          <span class="mut">${r.variant === "holo" ? "Holo · " : ""}${esc(r.owner)} · ${eur(r.price_trend)}/Stk.${r.photo_path ? " · 📷" : ""}</span>
+        </button>
+        <div class="row" style="flex-wrap:nowrap;gap:4px">
+          <button class="btn sec small" data-minus="${esc(r.id)}" aria-label="weniger">−</button>
+          <b style="min-width:22px;text-align:center">${esc(r.quantity)}</b>
+          <button class="btn sec small" data-plus="${esc(r.id)}" aria-label="mehr">+</button>
+        </div>
+      </div>`).join("")}
+    <p class="mut">Tippe auf ein Exemplar, um Zustand, Sprache oder Foto zu ändern.</p>
+    <div class="row" style="margin-top:12px"><button class="btn grow" id="gAdd">Weiteres Exemplar hinzufügen</button><button class="btn sec" id="x">Schließen</button></div>`);
+  $("x").onclick = closeModal;
+  $("gAdd").onclick = () => openNew(tid);
+  $("sheet").querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => openEntry(coll.find((r) => r.id === b.dataset.edit)));
+  const change = async (id, d) => {
+    const r = coll.find((x) => x.id === id); const n = r.quantity + d;
+    if (n <= 0) { if (r.photo_path) await sb.storage.from("photos").remove([r.photo_path]); await sb.from("collection").delete().eq("id", id); }
+    else await sb.from("collection").update({ quantity: n }).eq("id", id);
+    await loadColl(); snapshot(d > 0 ? "add" : "del", r.name); openGroup(tid);
+  };
+  $("sheet").querySelectorAll("[data-plus]").forEach((b) => b.onclick = () => change(b.dataset.plus, 1));
+  $("sheet").querySelectorAll("[data-minus]").forEach((b) => b.onclick = () => change(b.dataset.minus, -1));
 }
 ["fText", "fOwner", "fSort"].forEach((id) => $(id).addEventListener("input", renderColl));
 
