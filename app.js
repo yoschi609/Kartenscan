@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 17</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 18</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -227,6 +227,7 @@ function openSettings() {
 }
 $("btnSettings").onclick = openSettings;
 
+const catOf = (c) => c.category || (c.energyType ? "Energy" : c.trainerType ? "Trainer" : c.hp ? "Pokemon" : null);
 const dexTxt = (ids) => (ids && ids.length) ? " · " + ids.map((d) => "Pokédex #" + String(d).padStart(4, "0")).join(", ") : "";
 /* ---------- Abgleich ---------- */
 function norm(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, ""); }
@@ -402,7 +403,7 @@ async function openNew(id) {
       const v = $("eVar").value, p = pickPrice(c, v);
       const row = {
         tcgdex_id: c.id, name: c.name, set_name: c.set?.name, local_id: c.localId, set_total: c.set?.cardCount?.official ?? null,
-        rarity: c.rarity || null, image: c.image || null, variant: v, dex_ids: c.dexId || [], category: c.category || null, condition: $("eCond").value,
+        rarity: c.rarity || null, image: c.image || null, variant: v, dex_ids: c.dexId || [], category: catOf(c), condition: $("eCond").value,
         quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value,
         price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString()
       };
@@ -581,9 +582,9 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
-  const meta = { price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) };
+  const meta = { price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) };
   if (e.price_lock) { await sb.from("collection").update(meta).eq("id", e.id); return; } // eigener Preis bleibt
-  await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
+  await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
   const b = $("btnRefresh"); if (b.disabled) return; b.disabled = true;
@@ -809,9 +810,15 @@ async function dexSearch(q, species) {
 }
 function renderDex() {
   const species = new Map(); let other = 0, unknown = 0;
+  const trainers = [], energies = [];
   coll.forEach((e) => {
     const ids = e.dex_ids || [];
-    if (!ids.length) { if (e.category && e.category !== "Pokemon" && e.category !== "Pokémon") other += e.quantity; else unknown += e.quantity; return; }
+    if (!ids.length) {
+      const cat = norm(e.category);
+      if (cat.startsWith("pok")) { unknown += e.quantity; return; } // Pokémon ohne Pokédex-Daten (alte Einträge)
+      if (cat.includes("energ") || (!cat && /energ/i.test(e.name))) energies.push(e); else trainers.push(e);
+      other += e.quantity; return;
+    }
     ids.forEach((d) => {
       const s = species.get(d) || { cards: 0, best: null };
       s.cards += e.quantity;
@@ -822,7 +829,7 @@ function renderDex() {
   const total = REGIONS.reduce((a, r) => a + r[2] - r[1] + 1, 0);
   let html = `<form id="dexForm" class="row" style="margin-bottom:10px"><input id="dexQ" class="grow" placeholder="Pokémon-Name oder Pokédex-Nr., z. B. Glurak oder 6" value="${esc(dexQuery)}"><button class="btn small">Suchen</button></form><div id="dexRes"></div>
   <div class="stat" style="margin-bottom:12px"><div><span class="mut">Pokémon-Arten</span><b>${species.size} / ${total}</b></div><div><span class="mut">Trainer & Energie</span><b>${other}</b></div></div>`;
-  if (unknown) html += `<p class="msg">${unknown} Karten haben noch keine Pokédex-Daten. Tippe einmal oben auf „Preise ↻“, dann werden sie ergänzt.</p>`;
+  if (unknown) html += `<p class="msg">${unknown} Pokémon-Karten haben noch keine Pokédex-Daten. Tippe einmal oben auf „Preise ↻“, dann werden sie ergänzt.</p>`;
   html += REGIONS.map(([n, a, b], ri) => {
     const own = [...species.keys()].filter((d) => d >= a && d <= b);
     const cards = own.reduce((s, d) => s + species.get(d).cards, 0), size = b - a + 1;
@@ -831,10 +838,22 @@ function renderDex() {
       <div class="mut" style="margin-top:4px">${cards} Karten · Nr. ${a}–${b}</div>
       <div class="det"></div></div>`;
   }).join("");
+  const extra = [["Trainer", trainers], ["Energie", energies]].map(([n, rows], k) => {
+    const gs = groupsOf(rows).sort((a, b) => b.value - a.value), cnt = rows.reduce((a, r) => a + r.quantity, 0);
+    return `<div class="grp" data-x="${k}"><div class="h" role="button" tabindex="0"><b>${n}</b><span>${gs.length} verschiedene</span></div>
+      <div class="mut" style="margin-top:4px">${cnt} Karten · Wert ${eur(gs.reduce((a, g) => a + g.value, 0))}</div>
+      <div class="det hidden">${gs.length ? `<div class="mini">${gs.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(g.id)}" src="${esc(img(g.first.image))}">${esc(g.first.name)}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div>` : '<p class="mut">Noch keine.</p>'}</div></div>`;
+  }).join("");
+  html += extra;
   $("sDex").innerHTML = html;
+  $("sDex").querySelectorAll(".grp[data-x]").forEach((g) => {
+    fixImages(g);
+    g.querySelectorAll("[data-g]").forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); openGroup(x.dataset.g); });
+    g.onclick = () => g.querySelector(".det").classList.toggle("hidden");
+  });
   $("dexForm").onsubmit = (ev) => { ev.preventDefault(); dexQuery = $("dexQ").value.trim(); dexSearch(dexQuery, species); };
   if (dexQuery) dexSearch(dexQuery, species);
-  $("sDex").querySelectorAll(".grp").forEach((g) => g.onclick = (ev) => {
+  $("sDex").querySelectorAll(".grp[data-r]").forEach((g) => g.onclick = (ev) => {
     if (ev.target.closest(".mini")) return;
     const det = g.querySelector(".det");
     if (det.innerHTML) { det.innerHTML = ""; return; }
