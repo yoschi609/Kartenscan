@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 18</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 19</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -374,6 +374,7 @@ function editFields(e) {
     </div>
     <label>Sprache meiner Karte</label><select id="eLang">${LANGS.map((l) => `<option ${l === (e.language || scanLang || "DE") ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label>Gehört</label><select id="eOwner">${ownerOptions(e.owner || "Gemeinsam")}</select>
+    ${e.id && !(e.dex_ids || []).length && !/^(trainer|energ)/i.test(norm(e.category)) ? `<label>Pokédex-Nr. (fehlt bei TCGdex)</label><input id="eDex" type="number" min="1" max="1025" inputmode="numeric" placeholder="z. B. 25">` : ""}
     <label>Notiz</label><input id="eNote" value="${esc(e.note || "")}">
     <label>Eigenes Foto (optional)</label><input id="ePhoto" type="file" accept="image/*">`;
 }
@@ -463,7 +464,8 @@ async function openEntry(e) {
     try {
       const lock = $("pLock").checked, pv = parseFloat(String($("pVal").value).replace(",", "."));
       if (lock && !(pv >= 0)) throw new Error("Bitte einen Preis eintragen.");
-      const upd = { price_lock: lock, ...(lock ? { price_prev: e.price_trend, price_trend: pv } : {}), variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value };
+      const dx = $("eDex") ? parseInt($("eDex").value, 10) : NaN;
+      const upd = { ...(dx > 0 ? { dex_ids: [dx] } : {}), price_lock: lock, ...(lock ? { price_prev: e.price_trend, price_trend: pv } : {}), variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value };
       const f = $("ePhoto").files[0];
       if (f) { upd.photo_path = await uploadPhoto(f); if (e.photo_path) await sb.storage.from("photos").remove([e.photo_path]); }
       const { error } = await sb.from("collection").update(upd).eq("id", e.id);
@@ -582,9 +584,9 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
-  const meta = { price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) };
+  const meta = { price_checked: new Date().toISOString(), ...(c.dexId?.length || !(e.dex_ids || []).length ? { dex_ids: c.dexId || [] } : {}), category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) };
   if (e.price_lock) { await sb.from("collection").update(meta).eq("id", e.id); return; } // eigener Preis bleibt
-  await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
+  await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), ...(c.dexId?.length || !(e.dex_ids || []).length ? { dex_ids: c.dexId || [] } : {}), category: catOf(c), ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
   const b = $("btnRefresh"); if (b.disabled) return; b.disabled = true;
@@ -810,12 +812,12 @@ async function dexSearch(q, species) {
 }
 function renderDex() {
   const species = new Map(); let other = 0, unknown = 0;
-  const trainers = [], energies = [];
+  const trainers = [], energies = [], noDex = [];
   coll.forEach((e) => {
     const ids = e.dex_ids || [];
     if (!ids.length) {
       const cat = norm(e.category);
-      if (cat.startsWith("pok")) { unknown += e.quantity; return; } // Pokémon ohne Pokédex-Daten (alte Einträge)
+      if (cat.startsWith("pok")) { unknown += e.quantity; noDex.push(e); return; } // Pokémon ohne Pokédex-Daten (alte Einträge)
       if (cat.includes("energ") || (!cat && /energ/i.test(e.name))) energies.push(e); else trainers.push(e);
       other += e.quantity; return;
     }
@@ -829,7 +831,7 @@ function renderDex() {
   const total = REGIONS.reduce((a, r) => a + r[2] - r[1] + 1, 0);
   let html = `<form id="dexForm" class="row" style="margin-bottom:10px"><input id="dexQ" class="grow" placeholder="Pokémon-Name oder Pokédex-Nr., z. B. Glurak oder 6" value="${esc(dexQuery)}"><button class="btn small">Suchen</button></form><div id="dexRes"></div>
   <div class="stat" style="margin-bottom:12px"><div><span class="mut">Pokémon-Arten</span><b>${species.size} / ${total}</b></div><div><span class="mut">Trainer & Energie</span><b>${other}</b></div></div>`;
-  if (unknown) html += `<p class="msg">${unknown} Pokémon-Karten haben noch keine Pokédex-Daten. Tippe einmal oben auf „Preise ↻“, dann werden sie ergänzt.</p>`;
+  if (unknown) html += `<div class="msg">TCGdex liefert für ${unknown === 1 ? "diese Karte" : "diese Karten"} keine Pokédex-Nummer: ${noDex.map((e) => `<button class="linkb" data-g="${esc(e.tcgdex_id)}">${esc(e.name)} (${esc(e.set_name || "")})</button>`).join(", ")}. Antippen und unter „Pokédex-Nr.“ selbst eintragen.</div>`;
   html += REGIONS.map(([n, a, b], ri) => {
     const own = [...species.keys()].filter((d) => d >= a && d <= b);
     const cards = own.reduce((s, d) => s + species.get(d).cards, 0), size = b - a + 1;
@@ -853,6 +855,7 @@ function renderDex() {
   });
   $("dexForm").onsubmit = (ev) => { ev.preventDefault(); dexQuery = $("dexQ").value.trim(); dexSearch(dexQuery, species); };
   if (dexQuery) dexSearch(dexQuery, species);
+  $("sDex").querySelectorAll(".msg [data-g]").forEach((b) => b.onclick = () => openGroup(b.dataset.g));
   $("sDex").querySelectorAll(".grp[data-r]").forEach((g) => g.onclick = (ev) => {
     if (ev.target.closest(".mini")) return;
     const det = g.querySelector(".det");
