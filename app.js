@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 14</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 15</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -227,6 +227,7 @@ function openSettings() {
 }
 $("btnSettings").onclick = openSettings;
 
+const dexTxt = (ids) => (ids && ids.length) ? " · " + ids.map((d) => "Pokédex #" + String(d).padStart(4, "0")).join(", ") : "";
 /* ---------- Abgleich ---------- */
 function norm(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, ""); }
 function lev(a, b) {
@@ -386,7 +387,7 @@ async function openNew(id) {
   openModal(`
     <img class="big" alt="" data-q="high" data-cid="${esc(c.id)}" src="${esc(img(c.image, "high"))}">
     <h2 style="margin:0">${esc(c.name)}</h2>
-    <p class="mut" style="margin-top:2px">${esc(c.set?.name)} · ${esc(c.localId)}/${esc(c.set?.cardCount?.official ?? "?")} ${c.rarity ? "· " + esc(c.rarity) : ""}</p>
+    <p class="mut" style="margin-top:2px">${esc(c.set?.name)} · ${esc(c.localId)}/${esc(c.set?.cardCount?.official ?? "?")} ${c.rarity ? "· " + esc(c.rarity) : ""}${esc(dexTxt(c.dexId))}</p>
     ${(() => { const own = coll.filter((r) => r.tcgdex_id === c.id); const n = own.reduce((a, r) => a + r.quantity, 0); return n ? `<div class="msg" style="background:rgba(31,95,191,.12)">Schon ${n}× in der Sammlung (${esc(condShort(own))}). Gleiche Angaben werden zusammengezählt.</div>` : ""; })()}
     <div id="pt"></div>
     <a class="btn sec small" href="${esc(cmLink(c.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
@@ -423,7 +424,7 @@ async function openEntry(e) {
   openModal(`
     <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
     <h2 style="margin:0">${esc(e.name)} <span class="lang inl ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span></h2>
-    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}</p>
+    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}${esc(dexTxt(e.dex_ids))}</p>
     <table class="prices">
       <tr><td>Trendpreis (Stück)</td><td>${eur(e.price_trend)}</td></tr>
       <tr><td>Ø 30 Tage</td><td>${eur(e.price_avg30)}</td></tr>
@@ -525,7 +526,7 @@ function openGroup(tid) {
   openModal(`
     <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
     <h2 style="margin:0">${esc(e.name)}</h2>
-    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} · ${qty} Stück · ${eur(val)}</p>
+    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")}${esc(dexTxt(e.dex_ids))} · ${qty} Stück · ${eur(val)}</p>
     <h3 class="ph" style="margin-top:14px">Deine Exemplare</h3>
     ${rows.map((r) => `
       <div class="li">
@@ -748,6 +749,42 @@ async function dexSample(d) {
   try { localStorage.setItem("dexImg1", JSON.stringify(dexCache)); } catch {}
   return pick;
 }
+let dexQuery = "";
+async function dexSearch(q, species) {
+  const box = $("dexRes");
+  if (!q) { box.innerHTML = ""; return; }
+  box.innerHTML = '<p class="mut"><span class="spin"></span> Suche…</p>';
+  let ids = [];
+  const n = parseInt(q.replace(/^#/, ""), 10);
+  if (/^#?\d+$/.test(q)) ids = [n];
+  else {
+    // 1) in der eigenen Sammlung, 2) bekannte Namen im Zwischenspeicher, 3) bei TCGdex nachschlagen
+    const nq = norm(q);
+    coll.forEach((e) => { if (norm(e.name).includes(nq)) (e.dex_ids || []).forEach((d) => ids.push(d)); });
+    Object.entries(dexCache).forEach(([d, p]) => { if (p?.name && norm(p.name).includes(nq)) ids.push(+d); });
+    if (!ids.length) {
+      const hits = (await api("cards?name=" + encodeURIComponent(q)).catch(() => null)) || [];
+      for (const h of hits.slice(0, 3)) { const c = await api("cards/" + encodeURIComponent(h.id)).catch(() => null); if (c?.dexId?.length) { ids.push(...c.dexId); break; } }
+    }
+    ids = [...new Set(ids)].sort((a, b) => a - b).slice(0, 12);
+  }
+  if (!ids.length || ids.some((d) => !(d > 0))) { box.innerHTML = '<p class="mut">Kein Pokémon gefunden.</p>'; return; }
+  const parts = await Promise.all(ids.map(async (d) => {
+    const groups = groupsOf(coll.filter((e) => (e.dex_ids || []).includes(d))).sort((a, b) => b.value - a.value);
+    const region = (REGIONS.find(([, a, b]) => d >= a && d <= b) || ["?"])[0];
+    if (groups.length) {
+      const name = groups[0].first.name;
+      return `<div class="panel"><b>#${String(d).padStart(4, "0")} ${esc(name)}</b> <span class="mut">· ${esc(region)} · ${groups.reduce((a, g) => a + g.qty, 0)} Karten</span>
+        <div class="mini">${groups.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img alt="" data-cid="${esc(g.id)}" src="${esc(img(g.first.image))}">${esc(g.first.set_name || "")}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div></div>`;
+    }
+    const p = await dexSample(d);
+    return `<div class="panel"><b>#${String(d).padStart(4, "0")} ${esc(p?.name || "")}</b> <span class="mut">· ${esc(region)} · noch keine Karte</span>
+      <div class="mini"><div class="no"><img alt="" src="${esc(p?.image ? img(p.image) : "")}">fehlt</div></div></div>`;
+  }));
+  box.innerHTML = parts.join("");
+  fixImages(box);
+  box.querySelectorAll("[data-g]").forEach((x) => x.onclick = () => openGroup(x.dataset.g));
+}
 function renderDex() {
   const species = new Map(); let other = 0, unknown = 0;
   coll.forEach((e) => {
@@ -761,7 +798,8 @@ function renderDex() {
     });
   });
   const total = REGIONS.reduce((a, r) => a + r[2] - r[1] + 1, 0);
-  let html = `<div class="stat" style="margin-bottom:12px"><div><span class="mut">Pokémon-Arten</span><b>${species.size} / ${total}</b></div><div><span class="mut">Trainer & Energie</span><b>${other}</b></div></div>`;
+  let html = `<form id="dexForm" class="row" style="margin-bottom:10px"><input id="dexQ" class="grow" placeholder="Pokémon-Name oder Pokédex-Nr., z. B. Glurak oder 6" value="${esc(dexQuery)}"><button class="btn small">Suchen</button></form><div id="dexRes"></div>
+  <div class="stat" style="margin-bottom:12px"><div><span class="mut">Pokémon-Arten</span><b>${species.size} / ${total}</b></div><div><span class="mut">Trainer & Energie</span><b>${other}</b></div></div>`;
   if (unknown) html += `<p class="msg">${unknown} Karten haben noch keine Pokédex-Daten. Tippe einmal oben auf „Preise ↻“, dann werden sie ergänzt.</p>`;
   html += REGIONS.map(([n, a, b], ri) => {
     const own = [...species.keys()].filter((d) => d >= a && d <= b);
@@ -772,6 +810,8 @@ function renderDex() {
       <div class="det"></div></div>`;
   }).join("");
   $("sDex").innerHTML = html;
+  $("dexForm").onsubmit = (ev) => { ev.preventDefault(); dexQuery = $("dexQ").value.trim(); dexSearch(dexQuery, species); };
+  if (dexQuery) dexSearch(dexQuery, species);
   $("sDex").querySelectorAll(".grp").forEach((g) => g.onclick = (ev) => {
     if (ev.target.closest(".mini")) return;
     const det = g.querySelector(".det");
