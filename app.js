@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 19</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 20</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -810,11 +810,28 @@ async function dexSearch(q, species) {
   fixImages(box);
   box.querySelectorAll("[data-g]").forEach((x) => x.onclick = () => openGroup(x.dataset.g));
 }
+// Mega-Entwicklungen: zählen nicht zum Pokédex, eigene Kachel
+const isMega = (name) => /^(mega[\s-]|m[\s-](?=[A-ZÄÖÜ]))/i.test(String(name || "").trim());
+const megaKey = (name) => norm(String(name).replace(/^(mega[\s-]|m[\s-])/i, "").replace(/[\s-]*(ex|gx|v|vmax)$/i, "").replace(/[\s-]+[xy]$/i, "$&"));
+const megaLabel = (name) => "Mega-" + String(name).replace(/^(mega[\s-]|m[\s-])/i, "").replace(/[\s-]*(ex|EX)$/, "").trim();
+let megaCat = null;
+async function megaCatalog() {
+  if (megaCat) return megaCat;
+  try { const c = JSON.parse(localStorage.getItem("megaCat1") || "null"); if (c && Date.now() - c.t < 7 * 864e5) return (megaCat = c.d); } catch {}
+  const r = (await api("cards?name=Mega").catch(() => [])) || [];
+  const m = {};
+  r.filter((c) => isMega(c.name)).forEach((c) => { const k = megaKey(c.name); if (!m[k] || (!m[k].image && c.image)) m[k] = { id: c.id, name: megaLabel(c.name), image: c.image || null }; });
+  megaCat = m;
+  try { if (r.length) localStorage.setItem("megaCat1", JSON.stringify({ t: Date.now(), d: m })); } catch {}
+  return m;
+}
 function renderDex() {
   const species = new Map(); let other = 0, unknown = 0;
   const trainers = [], energies = [], noDex = [];
+  const megas = [];
   coll.forEach((e) => {
     const ids = e.dex_ids || [];
+    if (isMega(e.name)) { megas.push(e); return; }
     if (!ids.length) {
       const cat = norm(e.category);
       if (cat.startsWith("pok")) { unknown += e.quantity; noDex.push(e); return; } // Pokémon ohne Pokédex-Daten (alte Einträge)
@@ -846,8 +863,29 @@ function renderDex() {
       <div class="mut" style="margin-top:4px">${cnt} Karten · Wert ${eur(gs.reduce((a, g) => a + g.value, 0))}</div>
       <div class="det hidden">${gs.length ? `<div class="mini">${gs.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(g.id)}" src="${esc(img(g.first.image))}">${esc(g.first.name)}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div>` : '<p class="mut">Noch keine.</p>'}</div></div>`;
   }).join("");
+  html += `<div class="grp" id="megaGrp"><div class="h" role="button" tabindex="0"><b>Mega-Entwicklungen</b><span>${new Set(megas.map((e) => megaKey(e.name))).size} Formen</span></div>
+    <div class="mut" style="margin-top:4px">${megas.reduce((a, r) => a + r.quantity, 0)} Karten · zählen nicht zum Pokédex</div><div class="det"></div></div>`;
   html += extra;
   $("sDex").innerHTML = html;
+  $("megaGrp").onclick = async (ev) => {
+    if (ev.target.closest(".mini")) return;
+    const det = $("megaGrp").querySelector(".det");
+    if (det.innerHTML) { det.innerHTML = ""; return; }
+    det.innerHTML = '<p class="mut"><span class="spin"></span> Lade Mega-Formen…</p>';
+    const cat = await megaCatalog();
+    const own = {};
+    megas.forEach((e) => { const k = megaKey(e.name); own[k] = own[k] || { qty: 0, best: null }; own[k].qty += e.quantity; if (!own[k].best || (e.price_trend || 0) > (own[k].best.price_trend || 0)) own[k].best = e; });
+    const keys = [...new Set([...Object.keys(cat), ...Object.keys(own)])].sort((a, b) => (megaLabel(own[a]?.best.name || cat[a].name)).localeCompare(megaLabel(own[b]?.best.name || cat[b].name), "de"));
+    det.innerHTML = `<div class="mut" style="margin-top:8px">${Object.keys(own).length} von ${keys.length} · <label style="display:inline;margin:0"><input type="checkbox" class="onlyMiss" style="width:auto;min-height:0"> nur fehlende</label></div><div class="mini">` + keys.map((k) => {
+      const o = own[k];
+      return o ? `<div data-g="${esc(o.best.tcgdex_id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(o.best.tcgdex_id)}" src="${esc(img(o.best.image))}">${esc(megaLabel(o.best.name))}${o.qty > 1 ? " ×" + o.qty : ""}</div>`
+        : `<div class="no"><img loading="lazy" alt="" data-cid="${esc(cat[k].id)}" src="${esc(img(cat[k].image))}">${esc(cat[k].name)}</div>`;
+    }).join("") + "</div>";
+    fixImages(det);
+    det.querySelector("label").onclick = (e2) => e2.stopPropagation();
+    det.querySelector(".onlyMiss").onchange = (e2) => det.querySelectorAll(".mini > div").forEach((x) => x.style.display = e2.target.checked && !x.classList.contains("no") ? "none" : "");
+    det.querySelectorAll("[data-g]").forEach((x) => x.onclick = () => openGroup(x.dataset.g));
+  };
   $("sDex").querySelectorAll(".grp[data-x]").forEach((g) => {
     fixImages(g);
     g.querySelectorAll("[data-g]").forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); openGroup(x.dataset.g); });
