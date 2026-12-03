@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 15</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 16</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -426,28 +426,46 @@ async function openEntry(e) {
     <h2 style="margin:0">${esc(e.name)} <span class="lang inl ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span></h2>
     <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}${esc(dexTxt(e.dex_ids))}</p>
     <table class="prices">
-      <tr><td>Trendpreis (Stück)</td><td>${eur(e.price_trend)}</td></tr>
+      <tr><td>${e.price_lock ? "Eigener Preis (Stück)" : "Trendpreis (Stück)"}</td><td>${eur(e.price_trend)}</td></tr>
       <tr><td>Ø 30 Tage</td><td>${eur(e.price_avg30)}</td></tr>
       <tr><td>Ab</td><td>${eur(e.price_low)}</td></tr>
       <tr><td>Wert gesamt (×${esc(e.quantity)})</td><td>${eur((e.price_trend || 0) * e.quantity)}</td></tr>
     </table>
     <p class="mut">Zuletzt geprüft: ${e.price_checked ? new Date(e.price_checked).toLocaleString("de-DE") : "–"}</p>
+    <div class="panel" style="padding:12px">
+      <b>Preis stimmt nicht?</b>
+      <div id="srcPrices" class="mut" style="margin:6px 0"><span class="spin"></span> Lade TCGdex-Preise…</div>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="pLock" style="width:auto;min-height:0" ${e.price_lock ? "checked" : ""}> Preis selbst festlegen</label>
+      <input id="pVal" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Preis in € pro Stück" value="${e.price_lock ? esc(e.price_trend ?? "") : ""}" ${e.price_lock ? "" : "disabled"}>
+      <p class="mut" style="margin:6px 0 0">Ein eigener Preis wird von „Preise ↻“ nicht überschrieben. Tipp: Auf Cardmarket die richtige Version öffnen und den Trendpreis übernehmen.</p>
+    </div>
     <div class="row"><a class="btn sec small" href="${esc(cmLink(e.name))}" target="_blank" rel="noopener">Cardmarket</a><button class="btn sec small" id="one">Preis aktualisieren</button></div>
     ${photoUrl ? `<img class="photo" alt="Eigenes Foto" src="${esc(photoUrl)}">` : ""}
     ${editFields(e)}
     <div class="row" style="margin-top:16px"><button class="btn grow" id="save">Speichern</button><button class="btn danger" id="del">Löschen</button><button class="btn sec" id="x">Schließen</button></div>
     <div id="eMsg"></div>`);
   $("x").onclick = closeModal;
+  $("pLock").onchange = () => { $("pVal").disabled = !$("pLock").checked; if ($("pLock").checked) $("pVal").focus(); };
+  getCard(e.tcgdex_id).then((c) => {
+    const el = $("srcPrices"); if (!el) return;
+    const cm = c?.pricing?.cardmarket;
+    if (!cm) { el.textContent = "TCGdex hat für diese Karte keine Cardmarket-Preise."; return; }
+    const n = pickPrice(c, "normal"), h = pickPrice(c, "holo");
+    el.innerHTML = `TCGdex/Cardmarket: <b>Normal ${eur(n.trend)}</b>${h.trend != null ? ` · <b>Holo/Reverse ${eur(h.trend)}</b>` : ""}<br>Passt keiner davon, hat TCGdex wahrscheinlich die falsche Cardmarket-Version verknüpft (z. B. Prerelease/Promo).`;
+    ["normal", "holo"].forEach((v) => { const pr = pickPrice(c, v).trend; if (pr == null) return; const b = document.createElement("button"); b.className = "btn sec small"; b.style.margin = "6px 6px 0 0"; b.textContent = `${v === "holo" ? "Holo/Reverse" : "Normal"} übernehmen`; b.onclick = () => { $("pLock").checked = true; $("pVal").disabled = false; $("pVal").value = pr; }; el.appendChild(b); });
+  }).catch(() => { const el = $("srcPrices"); if (el) el.textContent = "TCGdex nicht erreichbar."; });
   $("one").onclick = async () => { $("one").disabled = true; await refreshOne(e); closeModal(); loadColl(); };
   $("save").onclick = async () => {
     $("save").disabled = true;
     try {
-      const upd = { variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value };
+      const lock = $("pLock").checked, pv = parseFloat(String($("pVal").value).replace(",", "."));
+      if (lock && !(pv >= 0)) throw new Error("Bitte einen Preis eintragen.");
+      const upd = { price_lock: lock, ...(lock ? { price_prev: e.price_trend, price_trend: pv } : {}), variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value };
       const f = $("ePhoto").files[0];
       if (f) { upd.photo_path = await uploadPhoto(f); if (e.photo_path) await sb.storage.from("photos").remove([e.photo_path]); }
       const { error } = await sb.from("collection").update(upd).eq("id", e.id);
       if (error) throw error;
-      if (upd.variant !== e.variant) await refreshOne({ ...e, ...upd });
+      if ((!lock && e.price_lock) || (!lock && upd.variant !== e.variant)) await refreshOne({ ...e, ...upd });
       closeModal(); loadColl();
     } catch (err) { $("eMsg").innerHTML = `<div class="msg">${esc(err.message)}</div>`; $("save").disabled = false; }
   };
@@ -511,7 +529,7 @@ function renderColl() {
       <img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
       <b>${esc(e.name)}</b>
       <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(condShort(g.rows))}</span>
-      <span class="p">${eur(g.value)}</span>
+      <span class="p">${eur(g.value)}${g.rows.some((r) => r.price_lock) ? ' <span class="mut" style="font-weight:400">✎</span>' : ""}</span>
     </button>`;
   }).join("");
   fixImages($("collList"));
@@ -561,6 +579,8 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
+  const meta = { price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) };
+  if (e.price_lock) { await sb.from("collection").update(meta).eq("id", e.id); return; } // eigener Preis bleibt
   await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
