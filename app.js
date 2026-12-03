@@ -33,7 +33,13 @@ let history = [], collTab = "sCards";
 let me = null, members = [], coll = [], setsCache = null, ocrWorker = null, stream = null;
 
 /* ---------- TCGdex ---------- */
+let apiActive = 0; const apiQueue = [];
 async function api(path, lang = LANG) {
+  if (apiActive >= 4) await new Promise((r) => apiQueue.push(r));
+  apiActive++;
+  try { return await apiRaw(path, lang); } finally { apiActive--; const n = apiQueue.shift(); if (n) n(); }
+}
+async function apiRaw(path, lang = LANG) {
   let r;
   try { r = await fetch(`${API}/${lang}/${path}`); } catch (e) { throw new Error("Netzwerk: " + e.message); }
   if (r.status === 404) return null;
@@ -42,10 +48,12 @@ async function api(path, lang = LANG) {
 }
 async function getSets() {
   if (setsCache) return setsCache;
-  try { const c = JSON.parse(localStorage.getItem("sets2_" + LANG) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return (setsCache = c.d); } catch {}
+  try { const c = JSON.parse(localStorage.getItem("sets3_" + LANG) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return (setsCache = c.d); } catch {}
   const [de, en] = await Promise.all([api("sets").catch(() => []), LANG === "en" ? [] : api("sets", "en").catch(() => [])]);
   setsCache = Object.fromEntries([...(en || []), ...(de || [])].map((s) => [s.id, s])); // deutsche Namen haben Vorrang
-  try { localStorage.setItem("sets2_" + LANG, JSON.stringify({ t: Date.now(), d: setsCache })); } catch {}
+  if (de && de.length) { try { localStorage.setItem("sets3_" + LANG, JSON.stringify({ t: Date.now(), d: setsCache })); } catch {} }
+  else setsCache = null; // beim nächsten Mal neu versuchen
+  return Object.fromEntries([...(en || []), ...(de || [])].map((s) => [s.id, s]));
   return setsCache;
 }
 const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf("-"));
@@ -189,7 +197,7 @@ async function aiRecognize(canvas) {
   return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 9</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 10</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -234,10 +242,10 @@ let lastDiag = "";
 async function findCandidates(name, number, nameEn = "") {
   const sets = await getSets();
   const found = new Map();
-  const add = (arr) => (arr || []).forEach((c) => { if (!found.has(c.id)) found.set(c.id, c); });
+  const add = (arr, lang) => (arr || []).forEach((c) => { if (!found.has(c.id) || (lang === LANG && found.get(c.id)._lang !== LANG)) found.set(c.id, { ...c, _lang: lang }); });
   const jobs = [];
   const diag = { ok: 0, err: [] };
-  const q = (path, lang) => jobs.push(api(path, lang).then((r) => { diag.ok++; add(r); }).catch((e) => diag.err.push(`${lang}/${path.split("?")[0]}: ${e.message}`)));
+  const q = (path, lang) => jobs.push(api(path, lang).then((r) => { diag.ok++; add(r, lang); }).catch((e) => diag.err.push(`${lang}/${path.split("?")[0]}: ${e.message}`)));
   if (number?.num) {
     const raw = number.num, digits = raw.replace(/^[A-Z]+/, ""), pre = raw.slice(0, raw.length - digits.length);
     const variants = new Set([raw, pre + String(parseInt(digits, 10)), pre + digits.padStart(3, "0"), pre + digits.padStart(2, "0")]);
@@ -255,7 +263,7 @@ async function findCandidates(name, number, nameEn = "") {
   lastDiag = `TCGdex: ${diag.ok} Antworten, ${found.size} Karten gefunden` + (diag.err.length ? `, ${diag.err.length} Fehler – ${diag.err[0]}` : "");
   const totalNum = number?.total && /^\d+$/.test(number.total) ? parseInt(number.total, 10) : null;
   const numDigits = number?.num ? parseInt(number.num.replace(/^[A-Z]+/, ""), 10) : null;
-  return [...found.values()].map((c) => {
+  const res = [...found.values()].map((c) => {
     const set = sets[setIdOf(c.id)];
     let score = (name || nameEn) ? Math.max(sim(name, c.name), sim(nameEn, c.name)) * 2 : 0;
     const lid = parseInt(String(c.localId).replace(/^[A-Z]+/i, ""), 10);
@@ -263,6 +271,9 @@ async function findCandidates(name, number, nameEn = "") {
     if (totalNum && set?.cardCount?.official === totalNum) score += 1.5;
     return { ...c, setName: set?.name || setIdOf(c.id), setTotal: set?.cardCount?.official, score };
   }).filter((c) => c.score >= 1.5 || !number).sort((a, b) => b.score - a.score).slice(0, 15);
+  // Treffer, die nur aus den englischen Daten kamen: deutschen Namen nachladen
+  await Promise.all(res.map((c, i) => c._lang === LANG ? null : api("cards/" + encodeURIComponent(c.id)).then((d) => { if (d) res[i] = { ...c, name: d.name, image: d.image || c.image, setName: d.set?.name || c.setName, _lang: LANG }; }).catch(() => {})));
+  return res;
 }
 function renderCandidates(list) {
   const box = $("results");
