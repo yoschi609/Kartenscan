@@ -28,7 +28,8 @@ function fixImages(root) {
 }
 const CONDS = [["M", "Mint – neuwertig"], ["NM", "Near Mint – nahezu neuwertig"], ["EX", "Excellent – sehr gut"], ["GD", "Good – gut"], ["LP", "Light Played – leicht bespielt"], ["PL", "Played – bespielt"], ["PO", "Poor – stark bespielt"]];
 const REGIONS = [["Kanto", 1, 151], ["Johto", 152, 251], ["Hoenn", 252, 386], ["Sinnoh", 387, 493], ["Einall", 494, 649], ["Kalos", 650, 721], ["Alola", 722, 809], ["Galar", 810, 898], ["Hisui", 899, 905], ["Paldea", 906, 1025]];
-let history = [], collTab = "sCards";
+let history = [], collTab = "sCards", scanLang = "";
+const LANGS = ["DE", "EN", "FR", "IT", "ES", "PT", "NL", "JP", "KO", "ZH"];
 
 let me = null, members = [], coll = [], setsCache = null, ocrWorker = null, stream = null;
 
@@ -167,7 +168,7 @@ async function aiRecognize(canvas) {
   c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
   const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
   const prompt = `Das Foto zeigt eine Pokémon-Sammelkarte (meist deutsch). Lies die Karte genau ab und antworte NUR mit JSON:
-{"name":"Kartenname genau wie aufgedruckt, ohne KP/Stufe","name_en":"englischer Name des Pokémon/der Karte","number":"Kartennummer links vom Schrägstrich, z. B. 136 oder TG05 oder SV045","total":"Zahl rechts vom Schrägstrich oder leer","set_code":"Set-Kürzel falls aufgedruckt (z. B. PAL, SVI) sonst leer"}`;
+{"name":"Kartenname genau wie aufgedruckt, ohne KP/Stufe","name_en":"englischer Name des Pokémon/der Karte","number":"Kartennummer links vom Schrägstrich, z. B. 136 oder TG05 oder SV045","total":"Zahl rechts vom Schrägstrich oder leer","set_code":"Set-Kürzel falls aufgedruckt (z. B. PAL, SVI) sonst leer","language":"Sprache des aufgedruckten Kartentexts als Kürzel: DE, EN, FR, IT, ES, PT, NL, JP, KO oder ZH"}`;
   // Modelle nacheinander probieren, jedes höchstens 12 s; bei Überlastung sofort zum nächsten
   const models = [...new Set([aiModel, "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-lite-latest"])];
   const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0, thinkingConfig: { thinkingBudget: 0 } } });
@@ -194,10 +195,11 @@ async function aiRecognize(canvas) {
   const o = JSON.parse(txt.replace(/^```json|```$/g, "").trim());
   const num = String(o.number || "").toUpperCase().replace(/\s/g, "");
   const tot = String(o.total || "").toUpperCase().replace(/\s/g, "");
-  return { name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
+  const lg = String(o.language || "").toUpperCase().slice(0, 2);
+  return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 10</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 11</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -306,16 +308,17 @@ async function runScan(source) {
   $("results").innerHTML = "";
   try {
     const card = cardCanvas(source); card.dataset.card = "1";
-    let name = "", number = null, nameEn = "", how = "Texterkennung", aiErr = "";
+    let name = "", number = null, nameEn = "", how = "Texterkennung", aiErr = "", lang = "";
     if (!aiKey) await loadSettings().catch(() => {});
     if (aiKey) {
-      try { status("KI erkennt die Karte…", true); ({ name, number, nameEn } = await aiRecognize(card)); how = "KI"; }
+      try { status("KI erkennt die Karte…", true); ({ name, number, nameEn, lang } = await aiRecognize(card)); how = "KI"; }
       catch (e) { aiErr = e.message; status("KI-Fehler – nutze Texterkennung…", true); }
     } else aiErr = "kein Gemini-Schlüssel gespeichert (⚙)";
     if (!name && !number) { how = "Texterkennung"; ({ name, number } = await recognize(card)); }
     $("ocrOut").textContent = `[${how}] ` + [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ") + (aiErr ? " — KI: " + aiErr : "");
     $("q").value = [name, number ? number.num + (number.total ? "/" + number.total : "") : ""].filter(Boolean).join(" ");
     status("Suche passende Karten…", true);
+    scanLang = lang || "DE";
     const list = await findCandidates(name, number, nameEn);
     status(list.length ? "" : "Nichts gefunden.");
     if (list.length && list[0].score >= 4.3 && (!list[1] || list[0].score - list[1].score > 0.8)) { status("Treffer!"); openNew(list[0].id); }
@@ -332,7 +335,7 @@ $("fileIn").onchange = (e) => {
   e.target.value = "";
 };
 $("searchForm").onsubmit = async (e) => {
-  e.preventDefault();
+  e.preventDefault(); scanLang = "DE";
   const q = $("q").value.trim(); if (!q) return;
   const number = parseNumber(q);
   const name = q.replace(/[A-Z]{0,3}\s?\d{1,3}\s*\/\s*[A-Z]{0,3}\s?\d{1,3}/i, "").trim();
@@ -367,6 +370,7 @@ function editFields(e) {
       <div class="grow"><label>Zustand</label><select id="eCond">${CONDS.map(([c, t]) => `<option value="${c}" ${c === (e.condition || "NM") ? "selected" : ""}>${c} – ${t}</option>`).join("")}</select></div>
       <div class="grow"><label>Anzahl</label><input id="eQty" type="number" min="1" value="${esc(e.quantity || 1)}"></div>
     </div>
+    <label>Sprache meiner Karte</label><select id="eLang">${LANGS.map((l) => `<option ${l === (e.language || scanLang || "DE") ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label>Gehört</label><select id="eOwner">${ownerOptions(e.owner || "Gemeinsam")}</select>
     <label>Notiz</label><input id="eNote" value="${esc(e.note || "")}">
     <label>Eigenes Foto (optional)</label><input id="ePhoto" type="file" accept="image/*">`;
@@ -397,7 +401,7 @@ async function openNew(id) {
       const row = {
         tcgdex_id: c.id, name: c.name, set_name: c.set?.name, local_id: c.localId, set_total: c.set?.cardCount?.official ?? null,
         rarity: c.rarity || null, image: c.image || null, variant: v, dex_ids: c.dexId || [], category: c.category || null, condition: $("eCond").value,
-        quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null,
+        quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value,
         price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString()
       };
       const f = $("ePhoto").files[0];
@@ -415,7 +419,7 @@ async function openEntry(e) {
   if (e.photo_path) { const { data } = await sb.storage.from("photos").createSignedUrl(e.photo_path, 3600); photoUrl = data?.signedUrl || ""; }
   openModal(`
     <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
-    <h2 style="margin:0">${esc(e.name)}</h2>
+    <h2 style="margin:0">${esc(e.name)} <span class="lang inl ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span></h2>
     <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}</p>
     <table class="prices">
       <tr><td>Trendpreis (Stück)</td><td>${eur(e.price_trend)}</td></tr>
@@ -434,7 +438,7 @@ async function openEntry(e) {
   $("save").onclick = async () => {
     $("save").disabled = true;
     try {
-      const upd = { variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null };
+      const upd = { variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value, note: $("eNote").value || null, language: $("eLang").value };
       const f = $("ePhoto").files[0];
       if (f) { upd.photo_path = await uploadPhoto(f); if (e.photo_path) await sb.storage.from("photos").remove([e.photo_path]); }
       const { error } = await sb.from("collection").update(upd).eq("id", e.id);
@@ -484,6 +488,7 @@ function renderColl() {
   $("collEmpty").classList.toggle("hidden", coll.length > 0);
   $("collList").innerHTML = list.map((e) => `
     <button class="tile" data-id="${esc(e.id)}">
+      <span class="lang ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span>
       <img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
       <b>${esc(e.name)}${e.quantity > 1 ? " ×" + esc(e.quantity) : ""}</b>
       <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(e.condition)}${e.variant === "holo" ? " · Holo" : ""}</span>
