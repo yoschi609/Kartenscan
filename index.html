@@ -79,7 +79,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 .grp{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px;width:100%;text-align:left;color:inherit;display:block}
 .grp .h{display:flex;gap:8px;align-items:baseline}.grp .h b{flex:1}
 .mini{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-top:10px}
-.mini div{font-size:11px;text-align:center}
+.mini div{font-size:11px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mini img{width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:4px;background:var(--line)}
 .mini .no img{opacity:.22;filter:grayscale(1)}
 .hero .big-num{display:block;font-size:clamp(34px,9vw,48px);line-height:1.1;margin:2px 0 4px}
@@ -216,6 +216,8 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
         <option value="new">Neueste</option>
         <option value="name">Name</option>
         <option value="set">Set</option>
+        <option value="num">Kartennummer</option>
+        <option value="dex">Pokédex-Nr.</option>
       </select>
     </div>
     <div id="collList" class="grid"></div>
@@ -233,9 +235,9 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=13"></script>
+<script src="config.js?v=14"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
