@@ -199,7 +199,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 11</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 12</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -476,6 +476,7 @@ async function loadColl() {
   coll = data || [];
   renderColl();
   if (!$("vValue").classList.contains("hidden")) renderValue();
+  if (!$("vHome").classList.contains("hidden")) renderHome();
   if (collTab !== "sCards" && !$("vColl").classList.contains("hidden")) renderTab();
 }
 function renderColl() {
@@ -503,7 +504,7 @@ async function refreshOne(e) {
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
-  await sb.from("collection").update({ price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
+  await sb.from("collection").update({ price_prev: e.price_trend, price_trend: p.trend, price_avg30: p.avg30, price_low: p.low, price_updated: p.updated, price_checked: new Date().toISOString(), dex_ids: c.dexId || [], category: c.category || null, ...(!e.image && c.image ? { image: c.image } : {}) }).eq("id", e.id);
 }
 $("btnRefresh").onclick = async () => {
   const b = $("btnRefresh"); if (b.disabled) return; b.disabled = true;
@@ -525,7 +526,7 @@ async function snapshot(kind, note = null) {
 async function loadHistory() {
   const { data } = await sb.from("value_history").select("*").order("taken_at", { ascending: true }).limit(2000);
   history = data || [];
-  renderValue();
+  renderValue(); renderHome();
 }
 const fmtD = (d) => new Date(d).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit" });
 const fmtDT = (d) => new Date(d).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -541,7 +542,7 @@ function renderValue() {
   } else $("vDelta").textContent = "";
   // Verlauf
   const lab = { refresh: "Preise aktualisiert", add: "Hinzugefügt", del: "Entfernt" };
-  $("histList").innerHTML = history.length ? history.slice().reverse().slice(0, 30).map((h) => `
+  $("histList").innerHTML = history.length ? history.slice().reverse().slice(0, 5).map((h) => `
     <div class="li"><span><b>${esc(lab[h.kind] || h.kind)}</b>${h.note ? " · " + esc(h.note) : ""}<br><span class="mut">${esc(fmtDT(h.taken_at))} · ${esc(h.cards)} Karten</span></span><span class="v">${eur(h.total)}</span></div>`).join("")
     : '<p class="mut">Noch kein Verlauf. Er beginnt mit der nächsten hinzugefügten Karte oder „Preise ↻“.</p>';
   // Top-Liste
@@ -587,6 +588,53 @@ function drawChart() {
   });
 }
 const chartRO = new ResizeObserver(() => drawChart()); chartRO.observe($("chartBox"));
+
+/* ---------- Start ---------- */
+const memberName = (id) => members.find((m) => m.user_id === id)?.display_name || "";
+function miniCard(e, sub) {
+  return `<button data-id="${esc(e.id)}"><img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><b>${esc(e.name)}</b><span class="mut" style="font-size:12px">${sub}</span></button>`;
+}
+function bindOpen(root) { fixImages(root); root.querySelectorAll("[data-id]").forEach((b) => b.onclick = () => openEntry(coll.find((x) => x.id === b.dataset.id))); }
+function renderHome() {
+  if ($("vHome").classList.contains("hidden")) return;
+  $("hSum").textContent = eur(totalValue());
+  $("hCnt").textContent = `· ${totalCards()} Karten`;
+  const refs = history.filter((h) => h.kind === "refresh");
+  if (refs.length >= 2) {
+    const d = refs[refs.length - 1].total - refs[refs.length - 2].total;
+    $("hDelta").innerHTML = `<span class="${d >= 0 ? "up" : "down"}">${d >= 0 ? "▲" : "▼"} ${esc(eur(Math.abs(d)))}</span> seit letzter Aktualisierung`;
+  } else $("hDelta").textContent = "";
+  // Mini-Graph
+  const sv = $("spark"), W = sv.clientWidth || 300, H = 56, pts = history.map((h) => +h.total);
+  if (pts.length >= 2) {
+    const mx = Math.max(...pts), mn = Math.min(...pts), rg = mx - mn || 1;
+    const d = pts.map((v, i) => `${i ? "L" : "M"}${(i / (pts.length - 1) * W).toFixed(1)} ${(H - 4 - (v - mn) / rg * (H - 8)).toFixed(1)}`).join(" ");
+    sv.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    sv.innerHTML = `<path d="${d} L${W} ${H} L0 ${H}Z" fill="var(--red)" opacity=".12"/><path d="${d}" fill="none" stroke="var(--red)" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
+  } else sv.innerHTML = "";
+  // Karte des Tages
+  if (coll.length) {
+    const t = new Date(), seed = t.getFullYear() * 400 + t.getMonth() * 32 + t.getDate();
+    const e = coll[(seed * 2654435761 >>> 0) % coll.length];
+    $("hDay").innerHTML = `<button class="day" data-id="${esc(e.id)}"><img alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}"><span><b style="font-size:19px">${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)} · ${esc(e.local_id)}${e.set_total ? "/" + esc(e.set_total) : ""}</span><br><span class="mut">${esc(e.language || "DE")} · ${esc(e.condition)} · ${esc(e.owner)}</span><br><b class="up">${eur(e.price_trend)}</b></span></button>`;
+    bindOpen($("hDay"));
+  } else $("hDay").innerHTML = '<p class="mut">Scanne deine erste Karte!</p>';
+  // Zuletzt hinzugefügt
+  const recent = coll.slice().sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 6);
+  $("hRecent").innerHTML = recent.map((e) => miniCard(e, `${esc(memberName(e.added_by) || e.owner)} · ${esc(fmtD(e.created_at))}`)).join("") || '<p class="mut">Noch nichts.</p>';
+  bindOpen($("hRecent"));
+  // Gewinner & Verlierer
+  const mv = coll.filter((e) => e.price_prev != null && e.price_trend != null && e.price_trend !== +e.price_prev).map((e) => ({ e, d: e.price_trend - e.price_prev }));
+  const up = mv.filter((x) => x.d > 0).sort((a, b) => b.d - a.d).slice(0, 3), dn = mv.filter((x) => x.d < 0).sort((a, b) => a.d - b.d).slice(0, 3);
+  const row = ({ e, d }) => `<button class="li" data-id="${esc(e.id)}"><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><span><b>${esc(e.name)}</b><br><span class="mut">${eur(e.price_prev)} → ${eur(e.price_trend)}</span></span><span class="v ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${eur(Math.abs(d))}</span></button>`;
+  $("hMovers").innerHTML = mv.length ? up.map(row).join("") + dn.map(row).join("") : '<p class="mut">Erscheint nach der nächsten Preisaktualisierung („Preise ↻“).</p>';
+  bindOpen($("hMovers"));
+  // Top 3
+  const top = coll.filter((e) => e.price_trend).sort((a, b) => b.price_trend - a.price_trend).slice(0, 3);
+  $("hTop").innerHTML = top.map((e, i) => `<button class="li" data-id="${esc(e.id)}"><b style="width:20px">${i + 1}.</b><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><span><b>${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)}</span></span><span class="v">${eur(e.price_trend)}</span></button>`).join("") || '<p class="mut">Noch keine Preise.</p>';
+  bindOpen($("hTop"));
+}
+$("hToValue").onclick = () => show("vValue");
 
 /* ---------- Sammlung: Sets & Pokédex ---------- */
 document.querySelectorAll("#seg button").forEach((b) => b.onclick = () => {
@@ -651,8 +699,8 @@ function renderDex() {
 
 /* ---------- Navigation & Login ---------- */
 function show(v) {
-  ["vScan", "vColl", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
-  if (v === "vValue") loadHistory();
+  ["vHome", "vScan", "vColl", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
+  if (v === "vValue" || v === "vHome") loadHistory();
   if (v === "vColl") renderTab();
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
   if (v === "vScan") startCam(); else stopCam();
@@ -665,7 +713,7 @@ async function enter(session) {
   const inApp = !!me;
   $("vLogin").classList.toggle("hidden", inApp);
   ["nav", "btnLogout", "btnRefresh", "btnSettings"].forEach((id) => $(id).classList.toggle("hidden", !inApp));
-  if (!inApp) { stopCam(); ["vScan", "vColl", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
+  if (!inApp) { stopCam(); ["vHome", "vScan", "vColl", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
   const { data, error } = await sb.from("members").select("user_id,display_name");
   if (error || !data?.length) {
     $("vLogin").classList.remove("hidden");
@@ -674,8 +722,7 @@ async function enter(session) {
   }
   members = data;
   $("fOwner").innerHTML = '<option value="">Alle</option>' + ownerOptions("").replace(/ selected/g, "");
-  let v = "vScan"; try { v = localStorage.getItem("view") || v; } catch {}
-  show(v); loadColl(); getSets().catch(() => {}); loadSettings().catch(() => {});
+  show("vHome"); loadColl(); getSets().catch(() => {}); loadSettings().catch(() => {});
 }
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
