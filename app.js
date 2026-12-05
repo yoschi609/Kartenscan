@@ -201,7 +201,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 21</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 22</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -363,6 +363,22 @@ $("searchForm").onsubmit = async (e) => {
 function openModal(html) { $("sheet").innerHTML = html; fixImages($("sheet")); $("modal").classList.remove("hidden"); }
 function closeModal() { $("modal").classList.add("hidden"); $("sheet").innerHTML = ""; }
 $("modal").onclick = (e) => { if (e.target.id === "modal") closeModal(); };
+// Karte nach unten wegwischen statt Seite neu laden
+(() => {
+  const sh = $("sheet"); let y0 = null, dy = 0;
+  sh.addEventListener("touchstart", (e) => { y0 = sh.scrollTop <= 0 ? e.touches[0].clientY : null; dy = 0; sh.style.transition = "none"; }, { passive: true });
+  sh.addEventListener("touchmove", (e) => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy > 0 && sh.scrollTop <= 0) { e.preventDefault(); sh.style.transform = `translateY(${dy}px)`; } else { dy = 0; sh.style.transform = ""; }
+  }, { passive: false });
+  sh.addEventListener("touchend", () => {
+    sh.style.transition = "transform .2s ease";
+    if (dy > 110) { sh.style.transform = "translateY(100%)"; setTimeout(() => { closeModal(); sh.style.transform = ""; sh.style.transition = ""; }, 200); }
+    else sh.style.transform = "";
+    y0 = null; dy = 0;
+  });
+})();
 const cmLink = (name) => `https://www.cardmarket.com/de/Pokemon/Products/Search?searchString=${encodeURIComponent(name)}`;
 function priceTable(card, variant) {
   const p = pickPrice(card, variant);
