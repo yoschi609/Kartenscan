@@ -126,6 +126,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
     <div class="panel hero">
       <span class="mut">Eure Sammlung ist wert</span>
       <b id="hSum" class="big-num">–</b>
+      <div id="hAdj" style="font-weight:600;margin-bottom:2px"></div>
       <div class="mut"><span id="hDelta"></span> <span id="hCnt"></span></div>
       <svg id="spark" class="spark" preserveAspectRatio="none"></svg>
     </div>
@@ -160,6 +161,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
       <label class="btn sec" style="margin:0;color:var(--ink)">Foto wählen
         <input type="file" id="fileIn" accept="image/*" capture="environment" class="hidden">
       </label>
+      <button class="btn sec" id="btnCancel" aria-label="Abbrechen" title="Abbrechen" style="width:44px;padding:0;flex:none;font-size:20px">✕</button>
     </div>
     <div id="scanStatus" class="mut" style="margin-top:8px"></div>
 
@@ -176,7 +178,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
   <!-- Wert -->
   <section id="vValue" class="hidden">
     <div class="stat" style="margin-bottom:12px">
-      <div><span class="mut">Gesamtwert (Trend)</span><b id="vSum">–</b><span class="mut" id="vDelta"></span></div>
+      <div><span class="mut">Gesamtwert (Trend)</span><b id="vSum">–</b><span class="mut" id="vAdj" style="display:block"></span><span class="mut" id="vDelta"></span></div>
       <div><span class="mut">Karten</span><b id="vCnt">–</b><span class="mut" id="vUpd"></span></div>
     </div>
     <div class="panel">
@@ -206,7 +208,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
     <div id="sDex" class="hidden"></div>
     <div id="sCards">
     <div class="stat" style="margin-bottom:12px">
-      <div><span class="mut">Gesamtwert (Trend)</span><b id="sumVal">–</b></div>
+      <div><span class="mut">Gesamtwert (Trend)</span><b id="sumVal">–</b><span class="mut" id="sumAdj" style="display:block"></span></div>
       <div><span class="mut">Karten</span><b id="sumCnt">–</b></div>
     </div>
     <div class="row" style="margin-bottom:12px">
@@ -236,9 +238,9 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=20"></script>
+<script src="config.js?v=21"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>

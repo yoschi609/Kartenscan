@@ -175,7 +175,9 @@ async function aiRecognize(canvas) {
   let r = null, lastErr = "";
   for (const m of models) {
     status(`KI erkennt die Karte (${m})…`, true);
+    if (scanAbort?.signal.aborted) throw new Error("abgebrochen");
     const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 12000);
+    scanAbort?.signal.addEventListener("abort", () => ctl.abort(), { once: true });
     try {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": aiKey }, body, signal: ctl.signal });
       if (r.ok) { if (m !== aiModel) aiModel = m; break; }
@@ -199,7 +201,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 20</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 21</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -305,29 +307,40 @@ async function startCam() {
   }
 }
 function stopCam() { if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; } }
+let scanId = 0, scanAbort = null;
 async function runScan(source) {
+  const my = ++scanId; scanAbort = new AbortController();
+  const gone = () => my !== scanId; // abgebrochen?
   $("btnShot").disabled = true;
   $("results").innerHTML = "";
   try {
     const card = cardCanvas(source); card.dataset.card = "1";
     let name = "", number = null, nameEn = "", how = "Texterkennung", aiErr = "", lang = "";
     if (!aiKey) await loadSettings().catch(() => {});
+    if (gone()) return;
     if (aiKey) {
       try { status("KI erkennt die Karte…", true); ({ name, number, nameEn, lang } = await aiRecognize(card)); how = "KI"; }
-      catch (e) { aiErr = e.message; status("KI-Fehler – nutze Texterkennung…", true); }
+      catch (e) { if (gone()) return; aiErr = e.message; status("KI-Fehler – nutze Texterkennung…", true); }
     } else aiErr = "kein Gemini-Schlüssel gespeichert (⚙)";
+    if (gone()) return;
     if (!name && !number) { how = "Texterkennung"; ({ name, number } = await recognize(card)); }
+    if (gone()) return;
     $("ocrOut").textContent = `[${how}] ` + [name || "(kein Name)", number ? number.num + (number.total ? "/" + number.total : "") : "(keine Nummer)"].join(" · ") + (aiErr ? " — KI: " + aiErr : "");
     $("q").value = [name, number ? number.num + (number.total ? "/" + number.total : "") : ""].filter(Boolean).join(" ");
     status("Suche passende Karten…", true);
     scanLang = lang || "DE";
     const list = await findCandidates(name, number, nameEn);
+    if (gone()) return;
     status(list.length ? "" : "Nichts gefunden.");
     if (list.length && list[0].score >= 4.3 && (!list[1] || list[0].score - list[1].score > 0.8)) { status("Treffer!"); openNew(list[0].id); }
     renderCandidates(list);
-  } catch (e) { status("Fehler: " + e.message); }
-  $("btnShot").disabled = false;
+  } catch (e) { if (!gone()) status("Fehler: " + e.message); }
+  finally { if (!gone()) $("btnShot").disabled = false; }
 }
+$("btnCancel").onclick = () => {
+  scanId++; if (scanAbort) scanAbort.abort();
+  $("btnShot").disabled = false; $("results").innerHTML = ""; status("Abgebrochen.");
+};
 $("btnShot").onclick = () => { const v = $("video"); if (stream && v.videoWidth) runScan(v); else $("fileIn").click(); };
 $("fileIn").onchange = (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -439,6 +452,7 @@ async function openEntry(e) {
       <tr><td>Ø 30 Tage</td><td>${eur(e.price_avg30)}</td></tr>
       <tr><td>Ab</td><td>${eur(e.price_low)}</td></tr>
       <tr><td>Wert gesamt (×${esc(e.quantity)})</td><td>${eur((e.price_trend || 0) * e.quantity)}</td></tr>
+      <tr><td>Zustandsbereinigt (${esc(e.condition)}, ${Math.round((COND_F[e.condition] ?? 1) * 100)} %)</td><td>${eur(adjOf(e))}</td></tr>
     </table>
     <p class="mut">Zuletzt geprüft: ${e.price_checked ? new Date(e.price_checked).toLocaleString("de-DE") : "–"}</p>
 
@@ -510,7 +524,7 @@ async function loadColl() {
 function groupsOf(list) {
   const g = new Map();
   list.forEach((e) => { const x = g.get(e.tcgdex_id) || { id: e.tcgdex_id, rows: [], first: e }; x.rows.push(e); g.set(e.tcgdex_id, x); });
-  return [...g.values()].map((x) => ({ ...x, qty: x.rows.reduce((a, r) => a + r.quantity, 0), value: x.rows.reduce((a, r) => a + (r.price_trend || 0) * r.quantity, 0), newest: Math.max(...x.rows.map((r) => +new Date(r.created_at))) }));
+  return [...g.values()].map((x) => ({ ...x, qty: x.rows.reduce((a, r) => a + r.quantity, 0), value: x.rows.reduce((a, r) => a + (r.price_trend || 0) * r.quantity, 0), adj: x.rows.reduce((a, r) => a + adjOf(r), 0), newest: Math.max(...x.rows.map((r) => +new Date(r.created_at))) }));
 }
 const condShort = (rows) => { const m = {}; rows.forEach((r) => m[r.condition] = (m[r.condition] || 0) + r.quantity); return Object.entries(m).map(([c, n]) => n > 1 ? `${n}× ${c}` : c).join(", "); };
 function renderColl() {
@@ -523,6 +537,7 @@ function renderColl() {
     : s === "dex" ? (a, b) => dexOf(a.first) - dexOf(b.first) || numOf(a.first) - numOf(b.first) :
     s === "value" ? (a, b) => b.value - a.value : s === "name" ? (a, b) => a.first.name.localeCompare(b.first.name, "de") : s === "set" ? (a, b) => (a.first.set_name || "").localeCompare(b.first.set_name || "", "de") || parseInt(a.first.local_id) - parseInt(b.first.local_id) : (a, b) => b.newest - a.newest);
   $("sumVal").textContent = eur(list.reduce((a, g) => a + g.value, 0));
+  $("sumAdj").textContent = "Zustandsbereinigt: " + eur(rows.reduce((a, e) => a + adjOf(e), 0));
   $("sumCnt").textContent = list.reduce((a, g) => a + g.qty, 0);
   $("collEmpty").classList.toggle("hidden", coll.length > 0);
   $("collList").innerHTML = list.map((g) => {
@@ -535,6 +550,7 @@ function renderColl() {
       <b>${esc(e.name)}</b>
       <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(condShort(g.rows))}</span>
       <span class="p">${eur(g.value)}${g.rows.some((r) => r.price_lock) ? ' <span class="mut" style="font-weight:400">✎</span>' : ""}</span>
+      ${Math.abs(g.adj - g.value) > 0.004 ? `<span class="mut" style="display:block;font-size:12px">bereinigt ${eur(g.adj)}</span>` : ""}
     </button>`;
   }).join("");
   fixImages($("collList"));
@@ -549,14 +565,14 @@ function openGroup(tid) {
   openModal(`
     <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
     <h2 style="margin:0">${esc(e.name)}</h2>
-    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")}${esc(dexTxt(e.dex_ids))} · ${qty} Stück · ${eur(val)}</p>
+    <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")}${esc(dexTxt(e.dex_ids))} · ${qty} Stück · ${eur(val)} · bereinigt ${eur(rows.reduce((a, r) => a + adjOf(r), 0))}</p>
     <h3 class="ph" style="margin-top:14px">Deine Exemplare</h3>
     ${rows.map((r) => `
       <div class="li">
         <span class="lang inl ${(r.language || "DE") === "DE" ? "" : "other"}">${esc(r.language || "DE")}</span>
         <button class="grow" data-edit="${esc(r.id)}" style="background:none;border:0;padding:0;text-align:left;color:inherit">
           <b>${esc(r.condition)}</b> <span class="mut">${esc(label(r.condition))}</span><br>
-          <span class="mut">${r.variant === "holo" ? "Holo · " : ""}${esc(r.owner)} · ${eur(r.price_trend)}/Stk.${r.photo_path ? " · 📷" : ""}</span>
+          <span class="mut">${r.variant === "holo" ? "Holo · " : ""}${esc(r.owner)} · ${eur(r.price_trend)}/Stk. → ${eur((r.price_trend || 0) * (COND_F[r.condition] ?? 1))} (${Math.round((COND_F[r.condition] ?? 1) * 100)} %)${r.photo_path ? " · 📷" : ""}</span>
         </button>
         <div class="row" style="flex-wrap:nowrap;gap:4px">
           <button class="btn sec small" data-minus="${esc(r.id)}" aria-label="weniger">−</button>
@@ -599,6 +615,9 @@ $("btnRefresh").onclick = async () => {
 };
 
 /* ---------- Wert-Verlauf ---------- */
+const COND_F = { M: 1, NM: 1, EX: 0.8, GD: 0.5, LP: 0.35, PL: 0.2, PO: 0.1 };
+const adjOf = (e) => (e.price_trend || 0) * e.quantity * (COND_F[e.condition] ?? 1);
+const totalAdj = () => coll.reduce((a, e) => a + adjOf(e), 0);
 const totalValue = () => coll.reduce((a, e) => a + (e.price_trend || 0) * e.quantity, 0);
 const totalCards = () => coll.reduce((a, e) => a + e.quantity, 0);
 async function snapshot(kind, note = null) {
@@ -615,6 +634,7 @@ const fmtDT = (d) => new Date(d).toLocaleString("de-DE", { day: "2-digit", month
 const dayKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}`; };
 function renderValue() {
   $("vSum").textContent = eur(totalValue());
+  $("vAdj").textContent = "Zustandsbereinigt: " + eur(totalAdj());
   $("vCnt").textContent = totalCards();
   const refs = history.filter((h) => h.kind === "refresh");
   $("vUpd").textContent = refs.length ? " · Preise vom " + fmtDT(refs[refs.length - 1].taken_at) : " · Preise noch nie komplett aktualisiert";
@@ -680,6 +700,7 @@ function bindOpen(root) { fixImages(root); root.querySelectorAll("[data-id]").fo
 function renderHome() {
   if ($("vHome").classList.contains("hidden")) return;
   $("hSum").textContent = eur(totalValue());
+  $("hAdj").textContent = "Zustandsbereinigt: " + eur(totalAdj());
   $("hCnt").textContent = `· ${totalCards()} Karten`;
   const refs = history.filter((h) => h.kind === "refresh");
   if (refs.length >= 2) {
