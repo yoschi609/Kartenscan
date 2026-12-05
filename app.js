@@ -215,7 +215,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 23</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 24</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -559,6 +559,7 @@ async function loadColl() {
   coll = data || [];
   await loadBinders();
   renderColl();
+  checkOfficial().catch(() => {});
   if (!$("vValue").classList.contains("hidden")) renderValue();
   if (!$("vHome").classList.contains("hidden")) renderHome();
   if (collTab !== "sCards" && !$("vColl").classList.contains("hidden")) renderTab();
@@ -571,6 +572,7 @@ function groupsOf(list) {
 }
 const condShort = (rows) => { const m = {}; rows.forEach((r) => m[r.condition] = (m[r.condition] || 0) + r.quantity); return Object.entries(m).map(([c, n]) => n > 1 ? `${n}× ${c}` : c).join(", "); };
 function renderColl() {
+  renderManualHint();
   const t = norm($("fText").value), o = $("fOwner").value, s = $("fSort").value;
   const rows = coll.filter((e) => (!t || norm(e.name + e.set_name).includes(t)) && (!o || e.owner === o));
   const list = groupsOf(rows);
@@ -1211,5 +1213,57 @@ function pickForSlot(b, slot, page) {
   };
   draw(); $("pkQ").oninput = draw;
   $("x").onclick = () => openBinder(b.id, page);
+}
+
+/* ---------- Selbst angelegte Karten: 1× pro Woche nach offizieller Version suchen ---------- */
+let officialRunning = false;
+async function checkOfficial() {
+  if (officialRunning) return; officialRunning = true;
+  try {
+    const due = coll.filter((e) => isManual(e.tcgdex_id) && e.local_id && !e.official_id && (!e.official_checked || Date.now() - new Date(e.official_checked) > 7 * 864e5));
+    if (!due.length) return;
+    const sets = await getSets().catch(() => ({}));
+    let found = false;
+    for (const e of due) {
+      const n = parseInt(String(e.local_id).replace(/^[A-Z]+/i, ""), 10);
+      const hits = [...((await api("cards?name=" + encodeURIComponent(e.name)).catch(() => null)) || []), ...((await api("cards?name=" + encodeURIComponent(e.name), "en").catch(() => null)) || [])];
+      const m = hits.filter((c) => parseInt(String(c.localId).replace(/^[A-Z]+/i, ""), 10) === n && sim(e.name, c.name) > 0.75)
+        .map((c) => ({ c, s: (e.set_total && sets[setIdOf(c.id)]?.cardCount?.official === e.set_total ? 2 : 0) + (e.set_name && sim(e.set_name, sets[setIdOf(c.id)]?.name || "") > 0.5 ? 1 : 0) + (/^(svp|mep|swshp|smp|xyp|bwp|dpp)/.test(setIdOf(c.id)) && /promo/i.test(e.set_name || "") ? 1 : 0) }))
+        .sort((a, b) => b.s - a.s)[0];
+      const upd = { official_checked: new Date().toISOString(), ...(m ? { official_id: m.c.id } : {}) };
+      await sb.from("collection").update(upd).eq("id", e.id);
+      Object.assign(e, upd); if (m) found = true;
+    }
+    if (found) renderManualHint();
+  } finally { officialRunning = false; }
+}
+function renderManualHint() {
+  const box = $("manualHint"); if (!box) return;
+  const hits = coll.filter((e) => isManual(e.tcgdex_id) && e.official_id);
+  const open = coll.filter((e) => isManual(e.tcgdex_id) && !e.official_id);
+  box.innerHTML = (hits.length ? `<div class="msg" style="background:rgba(31,138,76,.15)">Für ${hits.length === 1 ? "eine selbst angelegte Karte" : hits.length + " selbst angelegte Karten"} gibt es jetzt eine offizielle Version: ${hits.map((e) => `<button class="linkb" data-off="${esc(e.id)}">${esc(e.name)} ${esc(e.local_id || "")}</button>`).join(", ")}. Antippen zum Prüfen und Übernehmen.</div>` : "")
+    + (open.length ? `<div class="mut" style="font-size:13px;margin-bottom:10px">${open.length} selbst angelegte ${open.length === 1 ? "Karte wird" : "Karten werden"} 1× pro Woche bei TCGdex gesucht.</div>` : "");
+  box.querySelectorAll("[data-off]").forEach((b) => b.onclick = () => openOfficial(coll.find((r) => r.id === b.dataset.off)));
+}
+async function openOfficial(e) {
+  openModal('<p><span class="spin"></span> Lade offizielle Karte…</p>');
+  const c = await getCard(e.official_id).catch(() => null);
+  if (!c) { openModal('<p>Konnte die Karte nicht laden.</p><button class="btn sec" id="x">Schließen</button>'); $("x").onclick = closeModal; return; }
+  const p = pickPrice(c, e.variant);
+  openModal(`<div class="row" style="flex-wrap:nowrap;gap:10px;align-items:flex-start">
+      <div style="flex:1;text-align:center"><div class="mut">Deine Karte</div><img alt="" ${imgAttrs(e)} style="width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:8px;background:var(--line)"><b>${esc(e.name)}</b><div class="mut">${esc(e.set_name)} · ${esc(e.local_id)}</div><div>${eur(e.price_trend)}</div></div>
+      <div style="flex:1;text-align:center"><div class="mut">Offiziell (TCGdex)</div><img alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}" style="width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:8px;background:var(--line)"><b>${esc(c.name)}</b><div class="mut">${esc(c.set?.name)} · ${esc(c.localId)}/${esc(c.set?.cardCount?.official ?? "?")}</div><div>${eur(p?.trend)}</div></div></div>
+    <p class="mut">Beim Übernehmen bleiben Anzahl, Zustand, Sprache, Besitzer, Foto, Notiz und Binder-Platz erhalten. Der Preis kommt danach automatisch von Cardmarket.</p>
+    <div class="row"><button class="btn grow" id="oYes">Ist dieselbe – übernehmen</button><button class="btn sec" id="oNo">Passt nicht</button></div><div id="eMsg"></div>`);
+  fixImages($("sheet"));
+  $("oNo").onclick = async () => { await sb.from("collection").update({ official_id: null, official_checked: new Date().toISOString() }).eq("id", e.id); closeModal(); await loadColl(); };
+  $("oYes").onclick = async () => {
+    $("oYes").disabled = true;
+    const { error } = await sb.from("collection").update({ tcgdex_id: c.id, name: c.name, set_name: c.set?.name || e.set_name, local_id: c.localId, set_total: c.set?.cardCount?.official ?? e.set_total,
+      rarity: c.rarity || null, image: c.image || null, dex_ids: c.dexId?.length ? c.dexId : e.dex_ids, category: catOf(c), price_lock: false, official_id: null,
+      price_trend: p?.trend ?? e.price_trend, price_avg30: p?.avg30 ?? null, price_low: p?.low ?? null, price_updated: p?.updated ?? null, price_checked: new Date().toISOString() }).eq("id", e.id);
+    if (error) { $("eMsg").innerHTML = `<div class="msg">${esc(error.message)}</div>`; $("oYes").disabled = false; return; }
+    closeModal(); await loadColl();
+  };
 }
 })();
