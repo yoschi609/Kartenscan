@@ -15,8 +15,21 @@ async function enImage(id) {
   if (!(id in enImgCache)) enImgCache[id] = api("cards/" + encodeURIComponent(id), "en").then((c) => c?.image || null).catch(() => null);
   return enImgCache[id];
 }
+const isManual = (id) => String(id || "").startsWith("manual-");
+const imgAttrs = (e, q = "low") => e?.image ? `data-cid="${esc(e.tcgdex_id)}" data-q="${q}" src="${esc(img(e.image, q))}"`
+  : e?.photo_path ? `data-photo="${esc(e.photo_path)}" src=""` : `data-cid="${esc(e?.tcgdex_id || "")}" data-q="${q}" src=""`;
+const photoUrlCache = {};
+async function fillPhotos(root) {
+  const els = [...root.querySelectorAll("img[data-photo]")].filter((x) => !x.getAttribute("src"));
+  if (!els.length) return;
+  const need = [...new Set(els.map((x) => x.dataset.photo).filter((p) => !photoUrlCache[p]))];
+  if (need.length) { const { data } = await sb.storage.from("photos").createSignedUrls(need, 3600); (data || []).forEach((d) => { if (d.signedUrl) photoUrlCache[d.path] = d.signedUrl; }); }
+  els.forEach((x) => { const u = photoUrlCache[x.dataset.photo]; if (u) x.src = u; });
+}
 function fixImages(root) {
+  fillPhotos(root).catch(() => {});
   root.querySelectorAll("img[data-cid]").forEach(async (el) => {
+    if (!el.dataset.cid || isManual(el.dataset.cid)) return;
     const q = el.dataset.q || "low";
     const tryEn = async () => { el.onerror = null; const u = await enImage(el.dataset.cid); if (u) el.src = img(u, q); };
     if (!el.getAttribute("src")) return tryEn();
@@ -153,11 +166,12 @@ async function recognize(source) {
 }
 
 /* ---------- KI-Erkennung (Google Gemini) ---------- */
-let aiKey = null;
+let aiKey = null, alarmPct = 20;
 async function loadSettings() {
   const { data } = await sb.from("app_settings").select("key,value");
   const m = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
   aiKey = m.gemini_key || null;
+  alarmPct = parseInt(m.alarm_pct, 10) || 20;
   aiModel = m.gemini_model || "gemini-2.5-flash-lite";
 }
 let aiModel = "gemini-2.5-flash-lite";
@@ -201,10 +215,14 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 22</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 23</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
+    <label>Preis-Alarm ab Abweichung (%)</label><input id="sAlarm" type="number" min="5" max="200" value="${esc(alarmPct)}">
+    <h3 class="ph" style="margin-top:16px">Daten sichern</h3>
+    <div class="row"><button class="btn sec small" id="expCsv">Sammlung als CSV (Excel)</button><button class="btn sec small" id="expJson">Komplett-Backup (JSON)</button></div>
+    <p class="mut" style="font-size:13px">Das Backup enthält Sammlung, Verlauf und Binder (ohne Fotos). Am besten ab und zu speichern.</p>
     <div class="row" style="margin-top:14px"><button class="btn grow" id="sSave">Speichern</button><button class="btn sec" id="sTest">KI testen</button>${aiKey ? '<button class="btn danger" id="sDel">Schlüssel löschen</button>' : ""}<button class="btn sec" id="x">Schließen</button></div>
     <div id="sMsg"></div>`);
   $("x").onclick = closeModal;
@@ -218,8 +236,10 @@ function openSettings() {
       $("sMsg").innerHTML = r.ok ? '<div class="msg" style="background:rgba(31,138,76,.15)">KI funktioniert ✓</div>' : `<div class="msg">Fehler ${r.status}: ${esc(t.slice(0, 300))}</div>`;
     } catch (e) { $("sMsg").innerHTML = `<div class="msg">Keine Verbindung: ${esc(e.message)}</div>`; }
   };
+  $("expCsv").onclick = exportCsv;
+  $("expJson").onclick = exportJson;
   $("sSave").onclick = async () => {
-    const rows = [{ key: "gemini_model", value: $("sModel").value.trim() || "gemini-flash-latest" }];
+    const rows = [{ key: "gemini_model", value: $("sModel").value.trim() || "gemini-flash-latest" }, { key: "alarm_pct", value: String(parseInt($("sAlarm").value, 10) || 20) }];
     if ($("sKey").value.trim()) rows.push({ key: "gemini_key", value: $("sKey").value.trim() });
     const { error } = await sb.from("app_settings").upsert(rows);
     if (error) { $("sMsg").innerHTML = `<div class="msg">${esc(error.message)}</div>`; return; }
@@ -423,6 +443,7 @@ async function openNew(id) {
     <div id="pt"></div>
     <a class="btn sec small" href="${esc(cmLink(c.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
     ${editFields({})}
+    ${binders.length ? `<label>In Binder legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)} (nächster freier Platz)</option>`).join("")}</select>` : ""}
     <div class="row" style="margin-top:16px"><button class="btn grow" id="save">Zur Sammlung hinzufügen</button><button class="btn sec" id="x">Abbrechen</button></div>
     <div id="eMsg"></div>`);
   draw(); $("eVar").onchange = draw;
@@ -440,8 +461,10 @@ async function openNew(id) {
       const f = $("ePhoto").files[0];
       const same = !f && coll.find((r) => r.tcgdex_id === row.tcgdex_id && r.variant === row.variant && r.condition === row.condition && (r.language || "DE") === row.language && r.owner === row.owner);
       let error;
+      let rowId = same?.id;
       if (same) ({ error } = await sb.from("collection").update({ quantity: same.quantity + row.quantity }).eq("id", same.id));
-      else { if (f) row.photo_path = await uploadPhoto(f); ({ error } = await sb.from("collection").insert(row)); }
+      else { if (f) row.photo_path = await uploadPhoto(f); let d; ({ data: d, error } = await sb.from("collection").insert(row).select("id").single()); rowId = d?.id; }
+      if (!error && rowId && $("eBinder")?.value) await placeInBinder($("eBinder").value, rowId, Math.max(1, parseInt($("eQty").value, 10) || 1));
       if (error) throw error;
       closeModal(); status(`„${c.name}“ wurde hinzugefügt ✓`);
       $("results").innerHTML = "";
@@ -453,7 +476,7 @@ async function openEntry(e) {
   let photoUrl = "";
   if (e.photo_path) { const { data } = await sb.storage.from("photos").createSignedUrl(e.photo_path, 3600); photoUrl = data?.signedUrl || ""; }
   openModal(`
-    <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
+    <img class="big" alt="" ${imgAttrs(e, "high")}>
     <h2 style="margin:0">${esc(e.name)} <span class="lang inl ${e.language === "DE" || !e.language ? "" : "other"}">${esc(e.language || "DE")}</span></h2>
     <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")} ${e.rarity ? "· " + esc(e.rarity) : ""}${esc(dexTxt(e.dex_ids))}</p>
     <div style="display:flex;justify-content:flex-end;margin-bottom:-4px"><button class="btn sec small" id="pFixBtn" style="min-height:30px;font-size:13px;padding:0 10px">✎ Preis korrigieren</button></div>
@@ -474,14 +497,17 @@ async function openEntry(e) {
 
     <div class="row"><a class="btn sec small" href="${esc(cmLink(e.name))}" target="_blank" rel="noopener">Cardmarket</a><button class="btn sec small" id="one">Preis aktualisieren</button></div>
     ${photoUrl ? `<img class="photo" alt="Eigenes Foto" src="${esc(photoUrl)}">` : ""}
+    ${binderInfo(e)}
     ${editFields(e)}
     <div class="row" style="margin-top:16px"><button class="btn grow" id="save">Speichern</button><button class="btn danger" id="del">Löschen</button><button class="btn sec" id="x">Schließen</button></div>
     <div id="eMsg"></div>`);
   $("x").onclick = closeModal;
+  bindBinderInfo(e);
   $("pFixBtn").onclick = () => $("pFix").classList.toggle("hidden");
   $("pLock").onchange = () => { $("pVal").disabled = !$("pLock").checked; if ($("pLock").checked) $("pVal").focus(); };
-  getCard(e.tcgdex_id).then((c) => {
+  (isManual(e.tcgdex_id) ? Promise.resolve("manual") : getCard(e.tcgdex_id)).then((c) => {
     const el = $("srcPrices"); if (!el) return;
+    if (c === "manual") { el.textContent = "Von Hand angelegt – Preis bitte selbst pflegen."; return; }
     const cm = c?.pricing?.cardmarket;
     if (!cm) { el.textContent = "TCGdex hat für diese Karte keine Cardmarket-Preise."; return; }
     const n = pickPrice(c, "normal"), h = pickPrice(c, "holo");
@@ -531,6 +557,7 @@ async function loadColl() {
   const { data, error } = await sb.from("collection").select("*").order("created_at", { ascending: false });
   if (error) { $("collList").innerHTML = `<div class="msg">${esc(error.message)}</div>`; return; }
   coll = data || [];
+  await loadBinders();
   renderColl();
   if (!$("vValue").classList.contains("hidden")) renderValue();
   if (!$("vHome").classList.contains("hidden")) renderHome();
@@ -562,7 +589,7 @@ function renderColl() {
     <button class="tile" data-g="${esc(g.id)}">
       <span class="lang ${langs.length === 1 && langs[0] === "DE" ? "" : "other"}">${esc(langs.join("/"))}</span>
       ${g.qty > 1 ? `<span class="qty">×${g.qty}</span>` : ""}
-      <img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
+      <img loading="lazy" alt="" ${imgAttrs(e)}>
       <b>${esc(e.name)}</b>
       <span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.set_name)} · ${esc(condShort(g.rows))}</span>
       <span class="p">${eur(g.value)}${g.rows.some((r) => r.price_lock) ? ' <span class="mut" style="font-weight:400">✎</span>' : ""}</span>
@@ -579,7 +606,7 @@ function openGroup(tid) {
   const e = rows[0], qty = rows.reduce((a, r) => a + r.quantity, 0), val = rows.reduce((a, r) => a + (r.price_trend || 0) * r.quantity, 0);
   const label = (c) => (CONDS.find(([k]) => k === c) || [c, ""])[1];
   openModal(`
-    <img class="big" alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}">
+    <img class="big" alt="" ${imgAttrs(e, "high")}>
     <h2 style="margin:0">${esc(e.name)}</h2>
     <p class="mut" style="margin-top:2px">${esc(e.set_name)} · ${esc(e.local_id)}/${esc(e.set_total ?? "?")}${esc(dexTxt(e.dex_ids))} · ${qty} Stück · ${eur(val)} · bereinigt ${eur(rows.reduce((a, r) => a + adjOf(r), 0))}</p>
     <h3 class="ph" style="margin-top:14px">Deine Exemplare</h3>
@@ -613,6 +640,7 @@ function openGroup(tid) {
 ["fText", "fOwner", "fSort"].forEach((id) => $(id).addEventListener("input", renderColl));
 
 async function refreshOne(e) {
+  if (isManual(e.tcgdex_id)) return;
   const c = await getCard(e.tcgdex_id).catch(() => null);
   if (!c) return;
   const p = pickPrice(c, e.variant);
@@ -666,7 +694,7 @@ function renderValue() {
   // Top-Liste
   const top = coll.filter((e) => (e.price_trend || 0) >= 10).sort((a, b) => b.price_trend - a.price_trend);
   $("topList").innerHTML = top.length ? top.map((e) => `
-    <button class="li" data-id="${esc(e.id)}"><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}">
+    <button class="li" data-id="${esc(e.id)}"><img alt="" ${imgAttrs(e)}>
       <span><b>${esc(e.name)}</b>${e.quantity > 1 ? " ×" + esc(e.quantity) : ""}<br><span class="mut">${esc(e.set_name)} · ${esc(e.local_id)} · ${esc(e.condition)}</span></span>
       <span class="v">${eur(e.price_trend)}</span></button>`).join("") : '<p class="mut">Noch keine Karte über 10 €.</p>';
   fixImages($("topList"));
@@ -710,7 +738,7 @@ const chartRO = new ResizeObserver(() => drawChart()); chartRO.observe($("chartB
 /* ---------- Start ---------- */
 const memberName = (id) => members.find((m) => m.user_id === id)?.display_name || "";
 function miniCard(e, sub) {
-  return `<button data-id="${esc(e.id)}"><img loading="lazy" alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><b>${esc(e.name)}</b><span class="mut" style="font-size:12px">${sub}</span></button>`;
+  return `<button data-id="${esc(e.id)}"><img loading="lazy" alt="" ${imgAttrs(e)}><b>${esc(e.name)}</b><span class="mut" style="font-size:12px">${sub}</span></button>`;
 }
 function bindOpen(root) { fixImages(root); root.querySelectorAll("[data-id]").forEach((b) => b.onclick = () => openEntry(coll.find((x) => x.id === b.dataset.id))); }
 function renderHome() {
@@ -731,11 +759,20 @@ function renderHome() {
     sv.setAttribute("viewBox", `0 0 ${W} ${H}`);
     sv.innerHTML = `<path d="${d} L${W} ${H} L0 ${H}Z" fill="var(--red)" opacity=".12"/><path d="${d}" fill="none" stroke="var(--red)" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
   } else sv.innerHTML = "";
+  // Preis-Alarm: aktueller Trend weicht stark vom 30-Tage-Schnitt ab
+  const al = coll.filter((e) => !e.price_lock && e.price_trend > 0 && e.price_avg30 > 0)
+    .map((e) => ({ e, pct: (e.price_trend - e.price_avg30) / e.price_avg30 * 100 }))
+    .filter((x) => Math.abs(x.pct) >= alarmPct && Math.abs(x.e.price_trend - x.e.price_avg30) >= 0.5)
+    .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct));
+  const seen = new Set(), alU = al.filter((x) => !seen.has(x.e.tcgdex_id) && seen.add(x.e.tcgdex_id)).slice(0, 8);
+  $("hAlarmBox").classList.toggle("hidden", !alU.length);
+  $("hAlarm").innerHTML = alU.map(({ e, pct }) => `<button class="li" data-id="${esc(e.id)}"><img alt="" ${imgAttrs(e)}><span><b>${esc(e.name)}</b><br><span class="mut">Ø 30 Tage ${eur(e.price_avg30)} → jetzt ${eur(e.price_trend)}</span></span><span class="v ${pct > 0 ? "up" : "down"}">${pct > 0 ? "▲ +" : "▼ "}${Math.round(pct)} %</span></button>`).join("");
+  bindOpen($("hAlarm"));
   // Karte des Tages
   if (coll.length) {
     const t = new Date(), seed = t.getFullYear() * 400 + t.getMonth() * 32 + t.getDate();
     const e = coll[(seed * 2654435761 >>> 0) % coll.length];
-    $("hDay").innerHTML = `<button class="day" data-id="${esc(e.id)}"><img alt="" data-q="high" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image, "high"))}"><span><b style="font-size:19px">${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)} · ${esc(e.local_id)}${e.set_total ? "/" + esc(e.set_total) : ""}</span><br><span class="mut">${esc(e.language || "DE")} · ${esc(e.condition)} · ${esc(e.owner)}</span><br><b class="up">${eur(e.price_trend)}</b></span></button>`;
+    $("hDay").innerHTML = `<button class="day" data-id="${esc(e.id)}"><img alt="" ${imgAttrs(e, "high")}><span><b style="font-size:19px">${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)} · ${esc(e.local_id)}${e.set_total ? "/" + esc(e.set_total) : ""}</span><br><span class="mut">${esc(e.language || "DE")} · ${esc(e.condition)} · ${esc(e.owner)}</span><br><b class="up">${eur(e.price_trend)}</b></span></button>`;
     bindOpen($("hDay"));
   } else $("hDay").innerHTML = '<p class="mut">Scanne deine erste Karte!</p>';
   // Zuletzt hinzugefügt
@@ -745,12 +782,12 @@ function renderHome() {
   // Gewinner & Verlierer
   const mv = coll.filter((e) => e.price_prev != null && e.price_trend != null && e.price_trend !== +e.price_prev).map((e) => ({ e, d: e.price_trend - e.price_prev }));
   const up = mv.filter((x) => x.d > 0).sort((a, b) => b.d - a.d).slice(0, 3), dn = mv.filter((x) => x.d < 0).sort((a, b) => a.d - b.d).slice(0, 3);
-  const row = ({ e, d }) => `<button class="li" data-id="${esc(e.id)}"><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><span><b>${esc(e.name)}</b><br><span class="mut">${eur(e.price_prev)} → ${eur(e.price_trend)}</span></span><span class="v ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${eur(Math.abs(d))}</span></button>`;
+  const row = ({ e, d }) => `<button class="li" data-id="${esc(e.id)}"><img alt="" ${imgAttrs(e)}><span><b>${esc(e.name)}</b><br><span class="mut">${eur(e.price_prev)} → ${eur(e.price_trend)}</span></span><span class="v ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${eur(Math.abs(d))}</span></button>`;
   $("hMovers").innerHTML = mv.length ? up.map(row).join("") + dn.map(row).join("") : '<p class="mut">Erscheint nach der nächsten Preisaktualisierung („Preise ↻“).</p>';
   bindOpen($("hMovers"));
   // Top 3
   const top = coll.filter((e) => e.price_trend).sort((a, b) => b.price_trend - a.price_trend).slice(0, 3);
-  $("hTop").innerHTML = top.map((e, i) => `<button class="li" data-id="${esc(e.id)}"><b style="width:20px">${i + 1}.</b><img alt="" data-cid="${esc(e.tcgdex_id)}" src="${esc(img(e.image))}"><span><b>${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)}</span></span><span class="v">${eur(e.price_trend)}</span></button>`).join("") || '<p class="mut">Noch keine Preise.</p>';
+  $("hTop").innerHTML = top.map((e, i) => `<button class="li" data-id="${esc(e.id)}"><b style="width:20px">${i + 1}.</b><img alt="" ${imgAttrs(e)}><span><b>${esc(e.name)}</b><br><span class="mut">${esc(e.set_name)}</span></span><span class="v">${eur(e.price_trend)}</span></button>`).join("") || '<p class="mut">Noch keine Preise.</p>';
   bindOpen($("hTop"));
 }
 $("hToValue").onclick = () => show("vValue");
@@ -759,15 +796,15 @@ $("hToValue").onclick = () => show("vValue");
 document.querySelectorAll("#seg button").forEach((b) => b.onclick = () => {
   collTab = b.dataset.s;
   document.querySelectorAll("#seg button").forEach((x) => x.classList.toggle("on", x === b));
-  ["sCards", "sSets", "sDex"].forEach((id) => $(id).classList.toggle("hidden", id !== collTab));
+  ["sCards", "sSets", "sDex", "sBind"].forEach((id) => $(id).classList.toggle("hidden", id !== collTab));
   renderTab();
 });
-function renderTab() { if (collTab === "sSets") renderSets(); else if (collTab === "sDex") renderDex(); }
+function renderTab() { if (collTab === "sSets") renderSets(); else if (collTab === "sDex") renderDex(); else if (collTab === "sBind") renderBinders(); }
 const setDetail = {};
 async function renderSets() {
   const sets = await getSets().catch(() => ({}));
   const by = {};
-  coll.forEach((e) => { const id = setIdOf(e.tcgdex_id); (by[id] = by[id] || { ids: new Set(), cards: 0, value: 0 }); by[id].ids.add(e.tcgdex_id); by[id].cards += e.quantity; by[id].value += (e.price_trend || 0) * e.quantity; });
+  coll.forEach((e) => { if (isManual(e.tcgdex_id)) return; const id = setIdOf(e.tcgdex_id); (by[id] = by[id] || { ids: new Set(), cards: 0, value: 0 }); by[id].ids.add(e.tcgdex_id); by[id].cards += e.quantity; by[id].value += (e.price_trend || 0) * e.quantity; });
   const list = Object.entries(by).map(([id, d]) => ({ id, ...d, name: sets[id]?.name || id, total: sets[id]?.cardCount?.total, official: sets[id]?.cardCount?.official }))
     .sort((a, b) => b.ids.size / (b.total || 999) - a.ids.size / (a.total || 999));
   $("sSets").innerHTML = list.length ? '<p class="mut">Verschiedene Karten je Set. Tippe auf ein Set, um fehlende Karten zu sehen.</p>' + list.map((s) => `
@@ -837,7 +874,7 @@ async function dexSearch(q, species) {
     if (groups.length) {
       const name = groups[0].first.name;
       return `<div class="panel"><b>#${String(d).padStart(4, "0")} ${esc(name)}</b> <span class="mut">· ${esc(region)} · ${groups.reduce((a, g) => a + g.qty, 0)} Karten</span>
-        <div class="mini">${groups.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img alt="" data-cid="${esc(g.id)}" src="${esc(img(g.first.image))}">${esc(g.first.set_name || "")}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div></div>`;
+        <div class="mini">${groups.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img alt="" ${imgAttrs(g.first)}>${esc(g.first.set_name || "")}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div></div>`;
     }
     const p = await dexSample(d);
     return `<div class="panel"><b>#${String(d).padStart(4, "0")} ${esc(p?.name || "")}</b> <span class="mut">· ${esc(region)} · noch keine Karte</span>
@@ -898,7 +935,7 @@ function renderDex() {
     const gs = groupsOf(rows).sort((a, b) => b.value - a.value), cnt = rows.reduce((a, r) => a + r.quantity, 0);
     return `<div class="grp" data-x="${k}"><div class="h" role="button" tabindex="0"><b>${n}</b><span>${gs.length} verschiedene</span></div>
       <div class="mut" style="margin-top:4px">${cnt} Karten · Wert ${eur(gs.reduce((a, g) => a + g.value, 0))}</div>
-      <div class="det hidden">${gs.length ? `<div class="mini">${gs.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(g.id)}" src="${esc(img(g.first.image))}">${esc(g.first.name)}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div>` : '<p class="mut">Noch keine.</p>'}</div></div>`;
+      <div class="det hidden">${gs.length ? `<div class="mini">${gs.map((g) => `<div data-g="${esc(g.id)}" style="cursor:pointer"><img loading="lazy" alt="" ${imgAttrs(g.first)}>${esc(g.first.name)}${g.qty > 1 ? " ×" + g.qty : ""}</div>`).join("")}</div>` : '<p class="mut">Noch keine.</p>'}</div></div>`;
   }).join("");
   html += `<div class="grp" id="megaGrp"><div class="h" role="button" tabindex="0"><b>Mega-Entwicklungen</b><span>${new Set(megas.map((e) => megaKey(e.name))).size} Formen</span></div>
     <div class="mut" style="margin-top:4px">${megas.reduce((a, r) => a + r.quantity, 0)} Karten · zählen nicht zum Pokédex</div><div class="det"></div></div>`;
@@ -915,7 +952,7 @@ function renderDex() {
     const keys = [...new Set([...Object.keys(cat), ...Object.keys(own)])].sort((a, b) => (megaLabel(own[a]?.best.name || cat[a].name)).localeCompare(megaLabel(own[b]?.best.name || cat[b].name), "de"));
     det.innerHTML = `<div class="mut" style="margin-top:8px">${Object.keys(own).length} von ${keys.length} · <label style="display:inline;margin:0"><input type="checkbox" class="onlyMiss" style="width:auto;min-height:0"> nur fehlende</label></div><div class="mini">` + keys.map((k) => {
       const o = own[k];
-      return o ? `<div data-g="${esc(o.best.tcgdex_id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(o.best.tcgdex_id)}" src="${esc(img(o.best.image))}">${esc(megaLabel(o.best.name))}${o.qty > 1 ? " ×" + o.qty : ""}</div>`
+      return o ? `<div data-g="${esc(o.best.tcgdex_id)}" style="cursor:pointer"><img loading="lazy" alt="" ${imgAttrs(o.best)}>${esc(megaLabel(o.best.name))}${o.qty > 1 ? " ×" + o.qty : ""}</div>`
         : `<div class="no"><img loading="lazy" alt="" data-cid="${esc(cat[k].id)}" src="${esc(img(cat[k].image))}">${esc(cat[k].name)}</div>`;
     }).join("") + "</div>";
     fixImages(det);
@@ -940,7 +977,7 @@ function renderDex() {
     for (let d = a; d <= b; d++) {
       const s = species.get(d);
       cells += s
-        ? `<div data-g="${esc(s.best.tcgdex_id)}" style="cursor:pointer"><img loading="lazy" alt="" data-cid="${esc(s.best.tcgdex_id)}" src="${esc(img(s.best.image))}">#${d}${s.cards > 1 ? ` ×${s.cards}` : ""}</div>`
+        ? `<div data-g="${esc(s.best.tcgdex_id)}" style="cursor:pointer"><img loading="lazy" alt="" ${imgAttrs(s.best)}>#${d}${s.cards > 1 ? ` ×${s.cards}` : ""}</div>`
         : `<div class="no" data-dex="${d}"><img loading="lazy" alt="">#${d}</div>`;
     }
     det.innerHTML = `<div class="mut" style="margin-top:8px"><label style="display:inline;margin:0"><input type="checkbox" class="onlyMiss" style="width:auto;min-height:0"> nur fehlende</label></div><div class="mini">${cells}</div>`;
@@ -999,4 +1036,180 @@ sb.auth.onAuthStateChange((ev, session) => { if (ev === "SIGNED_IN" || ev === "S
 
 // Live-Aktualisierung, wenn die andere Person eine Karte hinzufügt
 sb.channel("coll").on("postgres_changes", { event: "*", schema: "public", table: "collection" }, () => { if (me) loadColl(); }).subscribe();
+
+/* ---------- Export ---------- */
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function exportCsv() {
+  const num = (n) => n == null || n === "" ? "" : String(Math.round(n * 100) / 100).replace(".", ",");
+  const q = (v) => { const t = String(v ?? ""); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const head = ["Name", "Set", "Nummer", "Set-Größe", "Sprache", "Zustand", "Variante", "Anzahl", "Besitzer", "Preis/Stk (Trend)", "Eigener Preis", "Wert", "Zustandsbereinigt", "Pokédex", "Binder", "Notiz", "Hinzugefügt", "TCGdex-ID"];
+  const rows = coll.map((e) => [e.name, e.set_name, e.local_id, e.set_total, e.language || "DE", e.condition, e.variant === "holo" ? "Holo/Reverse" : "Normal", e.quantity, e.owner, num(e.price_trend), e.price_lock ? "ja" : "", num((e.price_trend || 0) * e.quantity), num(adjOf(e)), (e.dex_ids || []).join(" "), slotsOf(e.id).map((s) => `${s.b.name} S.${s.page} P.${s.pos}`).join(" | "), e.note, fmtD(e.created_at), e.tcgdex_id]);
+  download(`kartenscan-${today()}.csv`, "﻿" + [head, ...rows].map((r) => r.map(q).join(";")).join("\r\n"), "text/csv;charset=utf-8");
+}
+async function exportJson() {
+  const [h, b, s2] = await Promise.all([sb.from("value_history").select("*"), sb.from("binders").select("*"), sb.from("binder_slots").select("*")]);
+  download(`kartenscan-backup-${today()}.json`, JSON.stringify({ exported: new Date().toISOString(), collection: coll, value_history: h.data || [], binders: b.data || [], binder_slots: s2.data || [], members }, null, 1), "application/json");
+}
+
+/* ---------- Karte von Hand anlegen ---------- */
+$("btnManual").onclick = () => openManual();
+function openManual() {
+  openModal(`<h2 style="margin-top:0">Karte von Hand anlegen</h2>
+    <p class="mut">Für Karten, die TCGdex (noch) nicht kennt, z. B. ganz neue Promos. Den Preis pflegst du selbst, ein eigenes Foto dient als Bild.</p>
+    <label>Name</label><input id="mName" placeholder="z. B. Mewtu">
+    <div class="row"><div class="grow"><label>Set</label><input id="mSet" placeholder="z. B. MEP Black Star Promos"></div></div>
+    <div class="row"><div class="grow"><label>Nummer</label><input id="mNum" placeholder="104"></div><div class="grow"><label>von (optional)</label><input id="mTot" type="number" min="1"></div></div>
+    <div class="row"><div class="grow"><label>Art</label><select id="mCat"><option value="Pokemon">Pokémon</option><option value="Trainer">Trainer</option><option value="Energy">Energie</option></select></div><div class="grow"><label>Pokédex-Nr.</label><input id="mDex" type="number" min="1" max="1025" placeholder="z. B. 150"></div></div>
+    <label>Preis pro Stück (€)</label><input id="mPrice" type="number" step="0.01" min="0" inputmode="decimal" placeholder="z. B. Trendpreis von Cardmarket">
+    ${editFields({ language: "DE" })}
+    ${binders.length ? `<label>In Binder legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select>` : ""}
+    <div class="row" style="margin-top:16px"><button class="btn grow" id="mSave">Anlegen</button><button class="btn sec" id="x">Abbrechen</button></div><div id="eMsg"></div>`);
+  $("x").onclick = closeModal;
+  $("mSave").onclick = async () => {
+    const name = $("mName").value.trim();
+    if (!name) { $("eMsg").innerHTML = '<div class="msg">Bitte einen Namen eintragen.</div>'; return; }
+    $("mSave").disabled = true;
+    try {
+      const price = parseFloat(String($("mPrice").value).replace(",", ".")), dex = parseInt($("mDex").value, 10);
+      const row = { tcgdex_id: "manual-" + crypto.randomUUID(), name, set_name: $("mSet").value.trim() || "Von Hand angelegt", local_id: $("mNum").value.trim() || null,
+        set_total: parseInt($("mTot").value, 10) || null, category: $("mCat").value, dex_ids: dex > 0 && $("mCat").value === "Pokemon" ? [dex] : [],
+        variant: $("eVar").value, condition: $("eCond").value, quantity: Math.max(1, parseInt($("eQty").value, 10) || 1), owner: $("eOwner").value,
+        note: $("eNote").value || null, language: $("eLang").value, price_trend: price >= 0 ? price : null, price_lock: true, price_checked: new Date().toISOString() };
+      const f = $("ePhoto").files[0];
+      if (f) row.photo_path = await uploadPhoto(f);
+      const { data, error } = await sb.from("collection").insert(row).select("id").single();
+      if (error) throw error;
+      if ($("eBinder")?.value) await placeInBinder($("eBinder").value, data.id, row.quantity);
+      closeModal(); status(`„${name}“ wurde angelegt ✓`); await loadColl(); snapshot("add", name);
+    } catch (e) { $("eMsg").innerHTML = `<div class="msg">${esc(e.message)}</div>`; $("mSave").disabled = false; }
+  };
+}
+
+/* ---------- Binder ---------- */
+let binders = [], slots = [];
+async function loadBinders() {
+  const [b, s2] = await Promise.all([sb.from("binders").select("*").order("created_at"), sb.from("binder_slots").select("*")]);
+  binders = b.data || []; slots = s2.data || [];
+}
+const capOf = (b) => b.cols * b.rows * b.pages;
+const perPage = (b) => b.cols * b.rows;
+function slotsOf(rowId) {
+  return slots.filter((x) => x.collection_id === rowId).map((x) => { const b = binders.find((y) => y.id === x.binder_id); return b ? { b, slot: x.slot, page: Math.floor(x.slot / perPage(b)) + 1, pos: x.slot % perPage(b) + 1 } : null; }).filter(Boolean);
+}
+const placedCount = (rowId) => slots.filter((x) => x.collection_id === rowId).length;
+async function placeInBinder(binderId, rowId, n = 1) {
+  const b = binders.find((x) => x.id === binderId); if (!b) return;
+  const used = new Set(slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)), ins = [];
+  for (let i = 0; i < capOf(b) && ins.length < n; i++) if (!used.has(i)) ins.push({ binder_id: b.id, slot: i, collection_id: rowId });
+  if (!ins.length) { alertMsg(`Binder „${b.name}“ ist voll.`); return; }
+  const { error } = await sb.from("binder_slots").insert(ins);
+  if (error) alertMsg(error.message);
+  await loadBinders();
+}
+function alertMsg(t) { status(t); const m = $("eMsg"); if (m) m.innerHTML = `<div class="msg">${esc(t)}</div>`; }
+function binderInfo(e) {
+  const where = slotsOf(e.id), free = e.quantity - where.length;
+  return `<div class="panel" style="padding:12px;margin-top:10px"><b>Binder</b>
+    ${where.length ? where.map((w) => `<div class="mut">📒 ${esc(w.b.name)} · Seite ${w.page} · Platz ${w.pos} <button class="linkb" data-ob="${esc(w.b.id)}" data-op="${w.page - 1}">öffnen</button></div>`).join("") : '<div class="mut">Noch in keinem Binder.</div>'}
+    ${binders.length && free > 0 ? `<div class="row" style="margin-top:8px"><select id="biSel" class="grow">${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select><button class="btn sec small" id="biPut">Einsortieren</button></div>` : ""}</div>`;
+}
+function bindBinderInfo(e) {
+  $("sheet").querySelectorAll("[data-ob]").forEach((x) => x.onclick = () => openBinder(x.dataset.ob, +x.dataset.op));
+  if ($("biPut")) $("biPut").onclick = async () => { await placeInBinder($("biSel").value, e.id, 1); openEntry(coll.find((r) => r.id === e.id)); };
+}
+function renderBinders() {
+  const box = $("sBind");
+  box.innerHTML = `<button class="btn" id="bNew" style="width:100%;margin-bottom:12px">＋ Neuer Binder</button>` + (binders.length ? `<div class="grid">${binders.map((b) => {
+    const n = slots.filter((x) => x.binder_id === b.id).length;
+    return `<button class="tile" data-b="${esc(b.id)}"><img alt="" ${b.cover_path ? `data-photo="${esc(b.cover_path)}" src=""` : 'src=""'} style="aspect-ratio:3/4"><b>${esc(b.name)}</b><span class="mut" style="font-size:12px;display:block">${b.cols}×${b.rows} · ${b.pages} Seiten · ${n}/${capOf(b)}</span><div class="bar"><i style="width:${n / capOf(b) * 100}%"></i></div></button>`;
+  }).join("")}</div>` : '<p class="mut">Noch keine Binder. Leg deinen ersten an!</p>');
+  fixImages(box);
+  $("bNew").onclick = () => binderForm(null);
+  box.querySelectorAll("[data-b]").forEach((x) => x.onclick = () => openBinder(x.dataset.b, 0));
+}
+function binderForm(b) {
+  const lay = b ? `${b.cols}x${b.rows}` : "3x3";
+  openModal(`<h2 style="margin-top:0">${b ? "Binder bearbeiten" : "Neuer Binder"}</h2>
+    <label>Name</label><input id="bName" value="${esc(b?.name || "")}" placeholder="z. B. Karmesin & Purpur">
+    <div class="row"><div class="grow"><label>Fächer pro Seite</label><select id="bLay">${["2x2", "3x3", "3x4", "4x3", "4x4"].map((l) => `<option ${l === lay ? "selected" : ""} value="${l}">${l.replace("x", " × ")} (${l.split("x").reduce((a, c) => a * c, 1)} Karten)</option>`).join("")}</select></div>
+      <div class="grow"><label>Seiten insgesamt</label><input id="bPages" type="number" min="1" max="500" value="${esc(b?.pages || 20)}"></div></div>
+    <p class="mut" id="bCap"></p>
+    <label>Cover-Foto</label><input id="bCover" type="file" accept="image/*">
+    <div class="row" style="margin-top:16px"><button class="btn grow" id="bSave">Speichern</button>${b ? '<button class="btn danger" id="bDel">Löschen</button>' : ""}<button class="btn sec" id="x">Abbrechen</button></div><div id="eMsg"></div>`);
+  const cap = () => { const [c, r] = $("bLay").value.split("x").map(Number); $("bCap").textContent = `Platz für ${c * r * (parseInt($("bPages").value, 10) || 0)} Karten`; };
+  cap(); $("bLay").onchange = cap; $("bPages").oninput = cap;
+  $("x").onclick = () => b ? openBinder(b.id, 0) : closeModal();
+  $("bSave").onclick = async () => {
+    const name = $("bName").value.trim(); if (!name) return alertMsg("Bitte einen Namen eintragen.");
+    const [cols, rows] = $("bLay").value.split("x").map(Number), pages = Math.max(1, parseInt($("bPages").value, 10) || 1);
+    if (b) { const maxSlot = Math.max(-1, ...slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)); if (maxSlot >= cols * rows * pages) return alertMsg("So klein geht nicht – es stecken Karten auf hinteren Plätzen. Erst umsortieren."); }
+    $("bSave").disabled = true;
+    try {
+      const rec = { name, cols, rows, pages };
+      const f = $("bCover").files[0];
+      if (f) { rec.cover_path = await uploadPhoto(f); if (b?.cover_path) await sb.storage.from("photos").remove([b.cover_path]); }
+      const { data, error } = b ? await sb.from("binders").update(rec).eq("id", b.id).select().single() : await sb.from("binders").insert(rec).select().single();
+      if (error) throw error;
+      await loadBinders(); renderTab(); openBinder(data.id, 0);
+    } catch (e) { alertMsg(e.message); $("bSave").disabled = false; }
+  };
+  if (b) $("bDel").onclick = async () => {
+    if ($("bDel").dataset.sure !== "1") { $("bDel").dataset.sure = "1"; $("bDel").textContent = "Wirklich? Karten bleiben in der Sammlung"; return; }
+    if (b.cover_path) await sb.storage.from("photos").remove([b.cover_path]);
+    await sb.from("binders").delete().eq("id", b.id);
+    await loadBinders(); closeModal(); renderTab();
+  };
+}
+function openBinder(id, page) {
+  const b = binders.find((x) => x.id === id); if (!b) return closeModal();
+  page = Math.min(Math.max(0, page), b.pages - 1);
+  const pp = perPage(b), base = page * pp, mine = slots.filter((x) => x.binder_id === b.id), n = mine.length;
+  let cells = "";
+  for (let i = 0; i < pp; i++) {
+    const sl = mine.find((x) => x.slot === base + i), e = sl && coll.find((r) => r.id === sl.collection_id);
+    cells += e ? `<button class="pocket" data-s="${base + i}"><img alt="" ${imgAttrs(e)}><span>${esc(e.name)}</span></button>` : `<button class="pocket empty" data-s="${base + i}">＋</button>`;
+  }
+  openModal(`<div class="row" style="align-items:flex-start"><div class="grow"><h2 style="margin:0">${esc(b.name)}</h2><p class="mut" style="margin:2px 0 0">${b.cols}×${b.rows} · ${n}/${capOf(b)} Karten · Wert ${eur(mine.reduce((a, x) => { const r = coll.find((y) => y.id === x.collection_id); return a + (r?.price_trend || 0); }, 0))}</p></div><button class="btn sec small" id="bEdit">Bearbeiten</button></div>
+    <div class="row" style="margin:12px 0;justify-content:space-between;flex-wrap:nowrap"><button class="btn sec small" id="pPrev" ${page ? "" : "disabled"}>‹</button><b>Seite ${page + 1} / ${b.pages}</b><button class="btn sec small" id="pNext" ${page < b.pages - 1 ? "" : "disabled"}>›</button></div>
+    <div class="pockets" style="grid-template-columns:repeat(${b.cols},minmax(0,1fr))">${cells}</div>
+    <div id="bAct"></div>
+    <button class="btn sec" id="x" style="width:100%;margin-top:12px">Schließen</button>`);
+  $("x").onclick = closeModal;
+  $("bEdit").onclick = () => binderForm(b);
+  $("pPrev").onclick = () => openBinder(id, page - 1);
+  $("pNext").onclick = () => openBinder(id, page + 1);
+  $("sheet").querySelectorAll(".pocket").forEach((p) => p.onclick = () => {
+    const slot = +p.dataset.s, sl = mine.find((x) => x.slot === slot);
+    if (!sl) return pickForSlot(b, slot, page);
+    const e = coll.find((r) => r.id === sl.collection_id);
+    $("bAct").innerHTML = `<div class="panel" style="margin-top:12px;padding:12px"><b>${esc(e?.name || "Karte")}</b> <span class="mut">Seite ${page + 1} · Platz ${slot - base + 1}</span>
+      <div class="row" style="margin-top:8px"><button class="btn sec small" id="aOpen">Karte ansehen</button><button class="btn sec small" id="aOut">Aus Binder nehmen</button></div></div>`;
+    $("aOpen").onclick = () => e && openEntry(e);
+    $("aOut").onclick = async () => { await sb.from("binder_slots").delete().eq("binder_id", b.id).eq("slot", slot); await loadBinders(); openBinder(id, page); };
+  });
+}
+function pickForSlot(b, slot, page) {
+  const avail = coll.filter((r) => r.quantity - placedCount(r.id) > 0).sort((a, c) => a.name.localeCompare(c.name, "de"));
+  openModal(`<h2 style="margin-top:0">Karte einsortieren</h2><p class="mut">${esc(b.name)} · Seite ${page + 1} · Platz ${slot % perPage(b) + 1}</p>
+    <input id="pkQ" placeholder="Suchen…" style="margin-bottom:8px"><div id="pkList"></div><button class="btn sec" id="x" style="width:100%;margin-top:10px">Zurück</button>`);
+  const draw = () => {
+    const t = norm($("pkQ").value);
+    const list = avail.filter((r) => !t || norm(r.name + r.set_name).includes(t)).slice(0, 60);
+    $("pkList").innerHTML = list.length ? list.map((r) => `<button class="li" data-id="${esc(r.id)}"><img alt="" ${imgAttrs(r)}><span><b>${esc(r.name)}</b><br><span class="mut">${esc(r.set_name)} · ${esc(r.local_id)} · ${esc(r.condition)} · noch ${r.quantity - placedCount(r.id)} frei</span></span></button>`).join("") : '<p class="mut">Keine freien Karten – alle stecken schon in Bindern.</p>';
+    fixImages($("pkList"));
+    $("pkList").querySelectorAll("[data-id]").forEach((x) => x.onclick = async () => {
+      const { error } = await sb.from("binder_slots").insert({ binder_id: b.id, slot, collection_id: x.dataset.id });
+      if (error) return alertMsg(error.message);
+      await loadBinders(); openBinder(b.id, page);
+    });
+  };
+  draw(); $("pkQ").oninput = draw;
+  $("x").onclick = () => openBinder(b.id, page);
+}
 })();

@@ -95,6 +95,11 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 .up{color:var(--ok)}.down{color:#c0392b}
 @media(min-width:600px){.mini6{grid-template-columns:repeat(6,minmax(0,1fr))}}
 .linkb{background:none;border:0;padding:0;color:inherit;text-decoration:underline;font:inherit;cursor:pointer}
+.pockets{display:grid;gap:6px;background:var(--line);padding:6px;border-radius:12px}
+.pocket{background:var(--card);border:0;border-radius:8px;padding:4px;aspect-ratio:63/88;display:flex;flex-direction:column;align-items:center;justify-content:center;color:inherit;font-size:10px;overflow:hidden;min-width:0}
+.pocket img{width:100%;flex:1;min-height:0;object-fit:cover;border-radius:5px;background:var(--line)}
+.pocket span{width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.pocket.empty{color:var(--mut);font-size:24px;border:2px dashed var(--line);background:transparent}
 .photo{width:100%;border-radius:12px;margin-top:8px}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:s .7s linear infinite}
 @keyframes s{to{transform:rotate(360deg)}}
@@ -130,6 +135,10 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
       <div id="hAdj" style="font-weight:600;margin-bottom:2px"></div>
       <div class="mut"><span id="hDelta"></span> <span id="hCnt"></span></div>
       <svg id="spark" class="spark" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="panel hidden" id="hAlarmBox" style="border-color:var(--red)">
+      <h3 class="ph">🔔 Preis-Alarm <span class="mut" style="font-weight:400;font-size:13px">starke Abweichung vom 30-Tage-Schnitt</span></h3>
+      <div id="hAlarm"></div>
     </div>
     <div class="panel" id="hDayBox">
       <h3 class="ph">Karte des Tages</h3>
@@ -172,6 +181,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
         <button class="btn small">Suchen</button>
       </form>
       <div class="mut" style="margin-top:6px">Erkannt: <span id="ocrOut">–</span></div>
+      <button class="btn sec small" id="btnManual" style="margin-top:10px">Karte nicht gefunden? Von Hand anlegen</button>
     </div>
     <div id="results"></div>
   </section>
@@ -204,9 +214,11 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
       <button data-s="sCards" class="on">Karten</button>
       <button data-s="sSets">Sets</button>
       <button data-s="sDex">Pokédex</button>
+      <button data-s="sBind">Binder</button>
     </div>
     <div id="sSets" class="hidden"><p class="mut">Lade Sets…</p></div>
     <div id="sDex" class="hidden"></div>
+    <div id="sBind" class="hidden"></div>
     <div id="sCards">
     <div class="stat" style="margin-bottom:12px">
       <div><span class="mut">Gesamtwert (Trend)</span><b id="sumVal">–</b><span class="mut" id="sumAdj" style="display:block"></span></div>
@@ -239,9 +251,9 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=22"></script>
+<script src="config.js?v=23"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=22"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
