@@ -1,0 +1,17 @@
+name: Preise aktualisieren
+on:
+  schedule:
+    - cron: "23 4 * * *"   # jede Nacht ca. 5:23 Uhr deutscher Zeit
+  workflow_dispatch:        # manuell startbar
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/refresh-prices.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET: ${{ secrets.SUPABASE_SECRET }}
