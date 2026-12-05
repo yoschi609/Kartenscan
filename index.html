@@ -137,8 +137,11 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
       <svg id="spark" class="spark" preserveAspectRatio="none"></svg>
     </div>
     <div class="panel hidden" id="hAlarmBox" style="border-color:var(--red)">
-      <h3 class="ph">🔔 Preis-Alarm <span class="mut" style="font-weight:400;font-size:13px">starke Abweichung vom 30-Tage-Schnitt</span></h3>
-      <div id="hAlarm"></div>
+      <button id="hAlarmTgl" style="all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;width:100%">
+        <h3 class="ph" style="margin:0;flex:1">🔔 Preis-Alarm <span id="hAlarmCnt" class="qty" style="position:static;margin-left:4px"></span></h3>
+        <span id="hAlarmArrow" class="mut">▾</span>
+      </button>
+      <div id="hAlarm" class="hidden" style="margin-top:10px"></div>
     </div>
     <div class="panel" id="hDayBox">
       <h3 class="ph">Karte des Tages</h3>
@@ -252,9 +255,9 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=24"></script>
+<script src="config.js?v=25"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

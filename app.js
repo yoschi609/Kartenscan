@@ -215,7 +215,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 24</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 25</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -770,6 +770,8 @@ function renderHome() {
   $("hAlarmBox").classList.toggle("hidden", !alU.length);
   $("hAlarm").innerHTML = alU.map(({ e, pct }) => `<button class="li" data-id="${esc(e.id)}"><img alt="" ${imgAttrs(e)}><span><b>${esc(e.name)}</b><br><span class="mut">Ø 30 Tage ${eur(e.price_avg30)} → jetzt ${eur(e.price_trend)}</span></span><span class="v ${pct > 0 ? "up" : "down"}">${pct > 0 ? "▲ +" : "▼ "}${Math.round(pct)} %</span></button>`).join("");
   bindOpen($("hAlarm"));
+  $("hAlarmCnt").textContent = alU.length;
+  $("hAlarmTgl").onclick = () => { const o = $("hAlarm").classList.toggle("hidden"); $("hAlarmArrow").textContent = o ? "▾" : "▴"; };
   // Karte des Tages
   if (coll.length) {
     const t = new Date(), seed = t.getFullYear() * 400 + t.getMonth() * 32 + t.getDate();
