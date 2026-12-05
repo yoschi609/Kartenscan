@@ -1,5 +1,5 @@
 // Nächtliche Preisaktualisierung für KartenScan (läuft in GitHub Actions)
-const BASE = process.env.SUPABASE_URL?.replace(/\/$/, "");
+const BASE = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "").replace(/\/rest\/v1$/, ""); // auch ".../rest/v1/" zulassen
 const KEY = process.env.SUPABASE_SECRET;
 if (!BASE || !KEY) { console.error("SUPABASE_URL oder SUPABASE_SECRET fehlt"); process.exit(1); }
 const H = { apikey: KEY, "Content-Type": "application/json" };
