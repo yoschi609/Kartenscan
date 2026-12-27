@@ -215,7 +215,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 26</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 27</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -380,8 +380,39 @@ $("searchForm").onsubmit = async (e) => {
 };
 
 /* ---------- Dialoge ---------- */
-function openModal(html) { $("sheet").innerHTML = html; fixImages($("sheet")); $("modal").classList.remove("hidden"); }
-function closeModal() { $("modal").classList.add("hidden"); $("sheet").innerHTML = ""; }
+/* Zurück-Geste/-Taste: geöffnete Karte schließen bzw. zum vorherigen Tab, statt die App zu beenden */
+let curView = "vHome", pendingBack = false, wantPush = false;
+const modalOpen = () => !$("modal").classList.contains("hidden");
+function openModal(html) {
+  const was = modalOpen();
+  $("sheet").innerHTML = html; fixImages($("sheet")); $("modal").classList.remove("hidden");
+  if (!was) { if (pendingBack) wantPush = true; else history.pushState({ m: 1, v: curView }, ""); }
+}
+function hideModal() { $("modal").classList.add("hidden"); $("sheet").innerHTML = ""; }
+function closeModal() {
+  if (!modalOpen()) return;
+  hideModal();
+  if (history.state?.m) { pendingBack = true; history.back(); }
+}
+window.addEventListener("popstate", (ev) => {
+  if (pendingBack) { pendingBack = false; if (wantPush) { wantPush = false; history.pushState({ m: 1, v: curView }, ""); } return; }
+  if (modalOpen()) { hideModal(); return; }                 // Zurück schließt die Karte
+  const st = ev.state || {};
+  if (st.base) { history.pushState({ v: "vHome" }, ""); if (curView !== "vHome") show("vHome", true); return; } // App nicht verlassen
+  show(st.v || "vHome", true);
+});
+history.replaceState({ base: 1 }, "");
+history.pushState({ v: "vHome" }, "");
+// iPhone-Homescreen-App: Wisch vom linken Rand nach rechts = Zurück
+if (navigator.standalone) {
+  let sx = null, sy = 0;
+  document.addEventListener("touchstart", (e) => { const t = e.touches[0]; sx = t.clientX < 28 ? t.clientX : null; sy = t.clientY; }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (sx == null) return;
+    const t = e.changedTouches[0], dx = t.clientX - sx, dy = Math.abs(t.clientY - sy); sx = null;
+    if (dx > 70 && dy < 60) { if (modalOpen()) closeModal(); else if (curView !== "vHome") history.back(); }
+  }, { passive: true });
+}
 $("modal").onclick = (e) => { if (e.target.id === "modal") closeModal(); };
 // Karte nach unten wegwischen statt Seite neu laden
 (() => {
@@ -1003,7 +1034,9 @@ function renderDex() {
 }
 
 /* ---------- Navigation & Login ---------- */
-function show(v) {
+function show(v, fromPop = false) {
+  if (!fromPop && v !== curView) history.pushState({ v }, "");
+  curView = v;
   ["vHome", "vScan", "vColl", "vFind", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
   if (v === "vFind" && !$("findRes").innerHTML) renderFind();
   if (v === "vValue" || v === "vHome") loadHistory();
