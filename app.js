@@ -215,7 +215,7 @@ async function aiRecognize(canvas) {
   return { lang: LANGS.includes(lg) ? lg : "", name: String(o.name || "").trim(), nameEn: String(o.name_en || "").trim(), number: num ? { num, total: tot || null } : null };
 }
 function openSettings() {
-  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 25</span></h2>
+  openModal(`<h2 style="margin-top:0">Einstellungen <span class="mut" style="font-size:13px">Version 26</span></h2>
     <p class="mut">Für die KI-Erkennung wird ein kostenloser Google-Gemini-Schlüssel benötigt (aistudio.google.com → „Get API key“). Er wird in eurer geschützten Datenbank gespeichert und gilt für euch beide.</p>
     <label>Gemini API-Schlüssel</label><input id="sKey" type="password" autocomplete="off" placeholder="${aiKey ? "gespeichert – zum Ändern neu eingeben" : "AIza…"}">
     <label>Modell</label><input id="sModel" value="${esc(aiModel)}">
@@ -443,7 +443,7 @@ async function openNew(id) {
     <div id="pt"></div>
     <a class="btn sec small" href="${esc(cmLink(c.name))}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a>
     ${editFields({})}
-    ${binders.length ? `<label>In Binder legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)} (nächster freier Platz)</option>`).join("")}</select>` : ""}
+    ${binders.length ? `<label>In Binder / Box legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binderOptions()}</select>` : ""}
     <div class="row" style="margin-top:16px"><button class="btn grow" id="save">Zur Sammlung hinzufügen</button><button class="btn sec" id="x">Abbrechen</button></div>
     <div id="eMsg"></div>`);
   draw(); $("eVar").onchange = draw;
@@ -1004,7 +1004,8 @@ function renderDex() {
 
 /* ---------- Navigation & Login ---------- */
 function show(v) {
-  ["vHome", "vScan", "vColl", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
+  ["vHome", "vScan", "vColl", "vFind", "vValue"].forEach((x) => $(x).classList.toggle("hidden", x !== v));
+  if (v === "vFind" && !$("findRes").innerHTML) renderFind();
   if (v === "vValue" || v === "vHome") loadHistory();
   if (v === "vColl") renderTab();
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
@@ -1018,7 +1019,7 @@ async function enter(session) {
   const inApp = !!me;
   $("vLogin").classList.toggle("hidden", inApp);
   ["nav", "btnLogout", "btnRefresh", "btnSettings"].forEach((id) => $(id).classList.toggle("hidden", !inApp));
-  if (!inApp) { stopCam(); ["vHome", "vScan", "vColl", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
+  if (!inApp) { stopCam(); ["vHome", "vScan", "vColl", "vFind", "vValue"].forEach((x) => $(x).classList.add("hidden")); return; }
   const { data, error } = await sb.from("members").select("user_id,display_name");
   if (error || !data?.length) {
     $("vLogin").classList.remove("hidden");
@@ -1053,7 +1054,7 @@ function exportCsv() {
   const num = (n) => n == null || n === "" ? "" : String(Math.round(n * 100) / 100).replace(".", ",");
   const q = (v) => { const t = String(v ?? ""); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   const head = ["Name", "Set", "Nummer", "Set-Größe", "Sprache", "Zustand", "Variante", "Anzahl", "Besitzer", "Preis/Stk (Trend)", "Eigener Preis", "Wert", "Zustandsbereinigt", "Pokédex", "Binder", "Notiz", "Hinzugefügt", "TCGdex-ID"];
-  const rows = coll.map((e) => [e.name, e.set_name, e.local_id, e.set_total, e.language || "DE", e.condition, e.variant === "holo" ? "Holo/Reverse" : "Normal", e.quantity, e.owner, num(e.price_trend), e.price_lock ? "ja" : "", num((e.price_trend || 0) * e.quantity), num(adjOf(e)), (e.dex_ids || []).join(" "), slotsOf(e.id).map((s) => `${s.b.name} S.${s.page} P.${s.pos}`).join(" | "), e.note, fmtD(e.created_at), e.tcgdex_id]);
+  const rows = coll.map((e) => [e.name, e.set_name, e.local_id, e.set_total, e.language || "DE", e.condition, e.variant === "holo" ? "Holo/Reverse" : "Normal", e.quantity, e.owner, num(e.price_trend), e.price_lock ? "ja" : "", num((e.price_trend || 0) * e.quantity), num(adjOf(e)), (e.dex_ids || []).join(" "), slotsOf(e.id).map((s) => isBox(s.b) ? `Box ${s.b.name}` : `${s.b.name} S.${s.page} P.${s.pos}`).join(" | "), e.note, fmtD(e.created_at), e.tcgdex_id]);
   download(`kartenscan-${today()}.csv`, "﻿" + [head, ...rows].map((r) => r.map(q).join(";")).join("\r\n"), "text/csv;charset=utf-8");
 }
 async function exportJson() {
@@ -1072,7 +1073,7 @@ function openManual() {
     <div class="row"><div class="grow"><label>Art</label><select id="mCat"><option value="Pokemon">Pokémon</option><option value="Trainer">Trainer</option><option value="Energy">Energie</option></select></div><div class="grow"><label>Pokédex-Nr.</label><input id="mDex" type="number" min="1" max="1025" placeholder="z. B. 150"></div></div>
     <label>Preis pro Stück (€)</label><input id="mPrice" type="number" step="0.01" min="0" inputmode="decimal" placeholder="z. B. Trendpreis von Cardmarket">
     ${editFields({ language: "DE" })}
-    ${binders.length ? `<label>In Binder legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select>` : ""}
+    ${binders.length ? `<label>In Binder / Box legen</label><select id="eBinder"><option value="">– nicht einsortieren –</option>${binderOptions()}</select>` : ""}
     <div class="row" style="margin-top:16px"><button class="btn grow" id="mSave">Anlegen</button><button class="btn sec" id="x">Abbrechen</button></div><div id="eMsg"></div>`);
   $("x").onclick = closeModal;
   $("mSave").onclick = async () => {
@@ -1101,7 +1102,9 @@ async function loadBinders() {
   const [b, s2] = await Promise.all([sb.from("binders").select("*").order("created_at"), sb.from("binder_slots").select("*")]);
   binders = b.data || []; slots = s2.data || [];
 }
-const capOf = (b) => b.cols * b.rows * b.pages;
+const isBox = (b) => b?.kind === "box";
+const capOf = (b) => isBox(b) ? 1e6 : b.cols * b.rows * b.pages;
+const icon = (b) => isBox(b) ? "📦" : "📒";
 const perPage = (b) => b.cols * b.rows;
 function slotsOf(rowId) {
   return slots.filter((x) => x.collection_id === rowId).map((x) => { const b = binders.find((y) => y.id === x.binder_id); return b ? { b, slot: x.slot, page: Math.floor(x.slot / perPage(b)) + 1, pos: x.slot % perPage(b) + 1 } : null; }).filter(Boolean);
@@ -1111,17 +1114,18 @@ async function placeInBinder(binderId, rowId, n = 1) {
   const b = binders.find((x) => x.id === binderId); if (!b) return;
   const used = new Set(slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)), ins = [];
   for (let i = 0; i < capOf(b) && ins.length < n; i++) if (!used.has(i)) ins.push({ binder_id: b.id, slot: i, collection_id: rowId });
-  if (!ins.length) { alertMsg(`Binder „${b.name}“ ist voll.`); return; }
+  if (!ins.length) { alertMsg(`„${b.name}“ ist voll.`); return; }
   const { error } = await sb.from("binder_slots").insert(ins);
   if (error) alertMsg(error.message);
   await loadBinders();
 }
+const binderOptions = () => binders.map((b) => `<option value="${esc(b.id)}">${icon(b)} ${esc(b.name)}</option>`).join("");
 function alertMsg(t) { status(t); const m = $("eMsg"); if (m) m.innerHTML = `<div class="msg">${esc(t)}</div>`; }
 function binderInfo(e) {
   const where = slotsOf(e.id), free = e.quantity - where.length;
-  return `<div class="panel" style="padding:12px;margin-top:10px"><b>Binder</b>
-    ${where.length ? where.map((w) => `<div class="mut">📒 ${esc(w.b.name)} · Seite ${w.page} · Platz ${w.pos} <button class="linkb" data-ob="${esc(w.b.id)}" data-op="${w.page - 1}">öffnen</button></div>`).join("") : '<div class="mut">Noch in keinem Binder.</div>'}
-    ${binders.length && free > 0 ? `<div class="row" style="margin-top:8px"><select id="biSel" class="grow">${binders.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select><button class="btn sec small" id="biPut">Einsortieren</button></div>` : ""}</div>`;
+  return `<div class="panel" style="padding:12px;margin-top:10px"><b>Binder & Boxen</b>
+    ${where.length ? where.map((w) => `<div class="mut">${icon(w.b)} ${esc(w.b.name)}${isBox(w.b) ? "" : ` · Seite ${w.page} · Platz ${w.pos}`} <button class="linkb" data-ob="${esc(w.b.id)}" data-op="${w.page - 1}">öffnen</button></div>`).join("") : '<div class="mut">Noch in keinem Binder und keiner Box.</div>'}
+    ${binders.length && free > 0 ? `<div class="row" style="margin-top:8px"><select id="biSel" class="grow">${binderOptions()}</select><button class="btn sec small" id="biPut">Einsortieren</button></div>` : ""}</div>`;
 }
 function bindBinderInfo(e) {
   $("sheet").querySelectorAll("[data-ob]").forEach((x) => x.onclick = () => openBinder(x.dataset.ob, +x.dataset.op));
@@ -1129,21 +1133,31 @@ function bindBinderInfo(e) {
 }
 function renderBinders() {
   const box = $("sBind");
-  box.innerHTML = `<button class="btn" id="bNew" style="width:100%;margin-bottom:12px">＋ Neuer Binder</button>` + (binders.length ? `<div class="grid">${binders.map((b) => {
+  const tile = (b) => {
     const n = slots.filter((x) => x.binder_id === b.id).length;
-    return `<button class="tile" data-b="${esc(b.id)}"><img alt="" ${b.cover_path ? `data-photo="${esc(b.cover_path)}" src=""` : 'src=""'} style="aspect-ratio:3/4"><b>${esc(b.name)}</b><span class="mut" style="font-size:12px;display:block">${b.cols}×${b.rows} · ${b.pages} Seiten · ${n}/${capOf(b)}</span><div class="bar"><i style="width:${n / capOf(b) * 100}%"></i></div></button>`;
-  }).join("")}</div>` : '<p class="mut">Noch keine Binder. Leg deinen ersten an!</p>');
+    return `<button class="tile" data-b="${esc(b.id)}"><img alt="" ${b.cover_path ? `data-photo="${esc(b.cover_path)}" src=""` : 'src=""'} style="aspect-ratio:3/4"><b>${icon(b)} ${esc(b.name)}</b>${isBox(b)
+      ? `<span class="mut" style="font-size:12px;display:block">Box · ${n} Karten</span>`
+      : `<span class="mut" style="font-size:12px;display:block">${b.cols}×${b.rows} · ${b.pages} Seiten · ${n}/${capOf(b)}</span><div class="bar"><i style="width:${n / capOf(b) * 100}%"></i></div>`}</button>`;
+  };
+  const bs = binders.filter((b) => !isBox(b)), xs = binders.filter(isBox);
+  box.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn grow" id="bNew">＋ Neuer Binder</button><button class="btn grow" id="xNew">＋ Neue Box</button></div>`
+    + (binders.length ? `${bs.length ? `<h3 class="ph">Binder</h3><div class="grid" style="margin-bottom:14px">${bs.map(tile).join("")}</div>` : ""}${xs.length ? `<h3 class="ph">Boxen</h3><div class="grid">${xs.map(tile).join("")}</div>` : ""}`
+      : '<p class="mut">Noch keine Binder oder Boxen. Leg den ersten an!</p>');
   fixImages(box);
-  $("bNew").onclick = () => binderForm(null);
+  $("bNew").onclick = () => binderForm(null, "binder");
+  $("xNew").onclick = () => binderForm(null, "box");
   box.querySelectorAll("[data-b]").forEach((x) => x.onclick = () => openBinder(x.dataset.b, 0));
 }
-function binderForm(b) {
+function binderForm(b, kind = "binder") {
+  kind = b?.kind || kind;
+  const box = kind === "box", word = box ? "Box" : "Binder";
   const lay = b ? `${b.cols}x${b.rows}` : "3x3";
-  openModal(`<h2 style="margin-top:0">${b ? "Binder bearbeiten" : "Neuer Binder"}</h2>
-    <label>Name</label><input id="bName" value="${esc(b?.name || "")}" placeholder="z. B. Karmesin & Purpur">
-    <div class="row"><div class="grow"><label>Fächer pro Seite</label><select id="bLay">${["2x2", "3x3", "3x4", "4x3", "4x4"].map((l) => `<option ${l === lay ? "selected" : ""} value="${l}">${l.replace("x", " × ")} (${l.split("x").reduce((a, c) => a * c, 1)} Karten)</option>`).join("")}</select></div>
+  openModal(`<h2 style="margin-top:0">${b ? word + " bearbeiten" : box ? "Neue Box" : "Neuer Binder"}</h2>
+    <label>Name</label><input id="bName" value="${esc(b?.name || "")}" placeholder="${box ? "z. B. Bulk-Box, Doppelte" : "z. B. Karmesin & Purpur"}">
+    <div class="row ${box ? "hidden" : ""}"><div class="grow"><label>Fächer pro Seite</label><select id="bLay">${["2x2", "3x3", "3x4", "4x3", "4x4"].map((l) => `<option ${l === lay ? "selected" : ""} value="${l}">${l.replace("x", " × ")} (${l.split("x").reduce((a, c) => a * c, 1)} Karten)</option>`).join("")}</select></div>
       <div class="grow"><label>Seiten insgesamt</label><input id="bPages" type="number" min="1" max="500" value="${esc(b?.pages || 20)}"></div></div>
-    <p class="mut" id="bCap"></p>
+    <p class="mut ${box ? "hidden" : ""}" id="bCap"></p>
+    ${box ? '<p class="mut">In einer Box gibt es keine Reihenfolge – nur drin oder nicht drin.</p>' : ""}
     <label>Cover-Foto</label><input id="bCover" type="file" accept="image/*">
     <div class="row" style="margin-top:16px"><button class="btn grow" id="bSave">Speichern</button>${b ? '<button class="btn danger" id="bDel">Löschen</button>' : ""}<button class="btn sec" id="x">Abbrechen</button></div><div id="eMsg"></div>`);
   const cap = () => { const [c, r] = $("bLay").value.split("x").map(Number); $("bCap").textContent = `Platz für ${c * r * (parseInt($("bPages").value, 10) || 0)} Karten`; };
@@ -1152,10 +1166,10 @@ function binderForm(b) {
   $("bSave").onclick = async () => {
     const name = $("bName").value.trim(); if (!name) return alertMsg("Bitte einen Namen eintragen.");
     const [cols, rows] = $("bLay").value.split("x").map(Number), pages = Math.max(1, parseInt($("bPages").value, 10) || 1);
-    if (b) { const maxSlot = Math.max(-1, ...slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)); if (maxSlot >= cols * rows * pages) return alertMsg("So klein geht nicht – es stecken Karten auf hinteren Plätzen. Erst umsortieren."); }
+    if (b && !box) { const maxSlot = Math.max(-1, ...slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)); if (maxSlot >= cols * rows * pages) return alertMsg("So klein geht nicht – es stecken Karten auf hinteren Plätzen. Erst umsortieren."); }
     $("bSave").disabled = true;
     try {
-      const rec = { name, cols, rows, pages };
+      const rec = box ? { name, kind: "box", cols: 1, rows: 1, pages: 1 } : { name, kind: "binder", cols, rows, pages };
       const f = $("bCover").files[0];
       if (f) { rec.cover_path = await uploadPhoto(f); if (b?.cover_path) await sb.storage.from("photos").remove([b.cover_path]); }
       const { data, error } = b ? await sb.from("binders").update(rec).eq("id", b.id).select().single() : await sb.from("binders").insert(rec).select().single();
@@ -1172,6 +1186,7 @@ function binderForm(b) {
 }
 function openBinder(id, page) {
   const b = binders.find((x) => x.id === id); if (!b) return closeModal();
+  if (isBox(b)) return openBox(b);
   page = Math.min(Math.max(0, page), b.pages - 1);
   const pp = perPage(b), base = page * pp, mine = slots.filter((x) => x.binder_id === b.id), n = mine.length;
   let cells = "";
@@ -1199,8 +1214,9 @@ function openBinder(id, page) {
   });
 }
 function pickForSlot(b, slot, page) {
+  if (isBox(b)) { const used = new Set(slots.filter((x) => x.binder_id === b.id).map((x) => x.slot)); slot = 0; while (used.has(slot)) slot++; }
   const avail = coll.filter((r) => r.quantity - placedCount(r.id) > 0).sort((a, c) => a.name.localeCompare(c.name, "de"));
-  openModal(`<h2 style="margin-top:0">Karte einsortieren</h2><p class="mut">${esc(b.name)} · Seite ${page + 1} · Platz ${slot % perPage(b) + 1}</p>
+  openModal(`<h2 style="margin-top:0">Karte einsortieren</h2><p class="mut">${icon(b)} ${esc(b.name)}${isBox(b) ? "" : ` · Seite ${page + 1} · Platz ${slot % perPage(b) + 1}`}</p>
     <input id="pkQ" placeholder="Suchen…" style="margin-bottom:8px"><div id="pkList"></div><button class="btn sec" id="x" style="width:100%;margin-top:10px">Zurück</button>`);
   const draw = () => {
     const t = norm($("pkQ").value);
@@ -1267,5 +1283,98 @@ async function openOfficial(e) {
     if (error) { $("eMsg").innerHTML = `<div class="msg">${esc(error.message)}</div>`; $("oYes").disabled = false; return; }
     closeModal(); await loadColl();
   };
+}
+
+function openBox(b) {
+  const mine = slots.filter((x) => x.binder_id === b.id).map((x) => ({ x, e: coll.find((r) => r.id === x.collection_id) })).filter((y) => y.e)
+    .sort((a, c) => a.e.name.localeCompare(c.e.name, "de"));
+  const val = mine.reduce((a, y) => a + (y.e.price_trend || 0), 0);
+  openModal(`<div class="row" style="align-items:flex-start"><div class="grow"><h2 style="margin:0">📦 ${esc(b.name)}</h2><p class="mut" style="margin:2px 0 0">${mine.length} Karten · Wert ${eur(val)}</p></div><button class="btn sec small" id="bEdit">Bearbeiten</button></div>
+    <button class="btn" id="xAdd" style="width:100%;margin:12px 0">＋ Karte in die Box legen</button>
+    ${mine.length > 8 ? '<input id="xQ" placeholder="In der Box suchen…" style="margin-bottom:8px">' : ""}
+    <div class="mini" id="xList">${mine.map((y) => `<div data-slot="${y.x.slot}" data-name="${esc(norm(y.e.name + y.e.set_name))}" style="cursor:pointer"><img loading="lazy" alt="" ${imgAttrs(y.e)}>${esc(y.e.name)}</div>`).join("") || '<p class="mut">Noch leer.</p>'}</div>
+    <div id="bAct"></div>
+    <button class="btn sec" id="x" style="width:100%;margin-top:12px">Schließen</button>`);
+  fixImages($("sheet"));
+  $("x").onclick = closeModal;
+  $("bEdit").onclick = () => binderForm(b);
+  $("xAdd").onclick = () => pickForSlot(b, 0, 0);
+  if ($("xQ")) $("xQ").oninput = () => { const t = norm($("xQ").value); $("xList").querySelectorAll("[data-slot]").forEach((d) => d.style.display = !t || d.dataset.name.includes(t) ? "" : "none"); };
+  $("xList").querySelectorAll("[data-slot]").forEach((d) => d.onclick = () => {
+    const slot = +d.dataset.slot, e = mine.find((y) => y.x.slot === slot)?.e;
+    $("bAct").innerHTML = `<div class="panel" style="margin-top:12px;padding:12px"><b>${esc(e?.name || "Karte")}</b> <span class="mut">${esc(e?.set_name || "")} · ${esc(e?.condition || "")}</span>
+      <div class="row" style="margin-top:8px"><button class="btn sec small" id="aOpen">Karte ansehen</button><button class="btn sec small" id="aOut">Aus Box nehmen</button></div></div>`;
+    $("bAct").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("aOpen").onclick = () => e && openEntry(e);
+    $("aOut").onclick = async () => { await sb.from("binder_slots").delete().eq("binder_id", b.id).eq("slot", slot); await loadBinders(); openBox(binders.find((y) => y.id === b.id)); };
+  });
+}
+
+/* ---------- Suche: Sets & Pokémon (Katalog) ---------- */
+let findMode = "sets", setOrder = null;
+async function setList() {
+  if (setOrder) return setOrder;
+  const [de, en] = await Promise.all([api("sets").catch(() => []), api("sets", "en").catch(() => [])]);
+  const map = new Map();
+  (en || []).forEach((x, i) => map.set(x.id, { ...x, i }));
+  (de || []).forEach((x, i) => map.set(x.id, { ...(map.get(x.id) || {}), ...x, i: map.get(x.id)?.i ?? 10000 + i }));
+  setOrder = [...map.values()].sort((a, b) => b.i - a.i); // neueste zuerst
+  return setOrder;
+}
+const ownedIds = () => new Set(coll.map((e) => e.tcgdex_id));
+document.querySelectorAll("#findSeg button").forEach((b) => b.onclick = () => {
+  findMode = b.dataset.f;
+  document.querySelectorAll("#findSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  $("findQ").placeholder = findMode === "sets" ? "Set suchen, z. B. Paldea oder 151" : "Pokémon-Name oder Pokédex-Nr., z. B. Glurak oder 6";
+  $("findQ").value = ""; renderFind();
+});
+$("findForm").onsubmit = (e) => { e.preventDefault(); renderFind(); };
+$("findQ").addEventListener("input", () => { if (findMode === "sets") renderFind(); });
+async function renderFind() {
+  const box = $("findRes"), q = $("findQ").value.trim();
+  if (findMode === "sets") {
+    box.innerHTML = '<p class="mut"><span class="spin"></span> Lade Sets…</p>';
+    const list = await setList(), t = norm(q), own = coll.reduce((m, e) => { if (!isManual(e.tcgdex_id)) { const k = setIdOf(e.tcgdex_id); (m[k] = m[k] || new Set()).add(e.tcgdex_id); } return m; }, {});
+    const shown = list.filter((x) => !t || norm(x.name + " " + x.id).includes(t)).slice(0, 150);
+    box.innerHTML = shown.length ? shown.map((x) => `<button class="li" data-set="${esc(x.id)}">${x.logo ? `<img alt="" src="${esc(x.logo)}.png" style="width:64px;aspect-ratio:auto;object-fit:contain;background:none" onerror="this.style.visibility='hidden'">` : '<span style="width:64px"></span>'}
+      <span><b>${esc(x.name)}</b><br><span class="mut">${esc(x.cardCount?.official ?? x.cardCount?.total ?? "?")} Karten${own[x.id] ? ` · ihr habt ${own[x.id].size}` : ""}</span></span><span class="v mut">›</span></button>`).join("") : '<p class="mut">Kein Set gefunden.</p>';
+    box.querySelectorAll("[data-set]").forEach((b) => b.onclick = () => showSet(b.dataset.set));
+    return;
+  }
+  if (!q) { box.innerHTML = '<p class="mut">Gib einen Namen oder eine Pokédex-Nummer ein.</p>'; return; }
+  box.innerHTML = '<p class="mut"><span class="spin"></span> Suche…</p>';
+  let cards = [];
+  if (/^#?\d+$/.test(q)) {
+    const n = parseInt(q.replace("#", ""), 10);
+    for (const lang of [LANG, "en"]) { const r = await api("dex-ids/" + n, lang).catch(() => null); const c = (Array.isArray(r) ? r : r?.cards) || []; const seen = new Set(cards.map((x) => x.id)); cards.push(...c.filter((x) => !seen.has(x.id)).map((x) => ({ ...x, _l: lang }))); }
+  } else {
+    const [de, en] = await Promise.all([api("cards?name=" + encodeURIComponent(q)).catch(() => []), api("cards?name=" + encodeURIComponent(q), "en").catch(() => [])]);
+    const seen = new Set((de || []).map((x) => x.id));
+    cards = [...(de || []).map((x) => ({ ...x, _l: LANG })), ...(en || []).filter((x) => !seen.has(x.id)).map((x) => ({ ...x, _l: "en" }))];
+  }
+  const list = await setList(), idx = Object.fromEntries(list.map((x, i) => [x.id, i])), names = Object.fromEntries(list.map((x) => [x.id, x.name])), own = ownedIds();
+  cards.sort((a, b) => (idx[setIdOf(a.id)] ?? 1e5) - (idx[setIdOf(b.id)] ?? 1e5) || String(a.localId).localeCompare(String(b.localId), "de", { numeric: true }));
+  const total = cards.length; cards = cards.slice(0, 200);
+  box.innerHTML = total ? `<p class="mut">${total} Karten${total > 200 ? " (die neuesten 200)" : ""} · ✓ = in eurer Sammlung</p><div class="grid">${cards.map((c) => `
+    <button class="tile" data-card="${esc(c.id)}">${own.has(c.id) ? '<span class="qty" style="background:var(--ok)">✓</span>' : ""}<img loading="lazy" alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}">
+      <b>${esc(c.name)}</b><span class="mut" style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(names[setIdOf(c.id)] || setIdOf(c.id))} · ${esc(c.localId)}</span></button>`).join("")}</div>` : '<p class="mut">Nichts gefunden.</p>';
+  fixImages(box);
+  box.querySelectorAll("[data-card]").forEach((b) => b.onclick = () => openNew(b.dataset.card));
+}
+async function showSet(id) {
+  const box = $("findRes");
+  box.innerHTML = '<p class="mut"><span class="spin"></span> Lade Set…</p>';
+  let s = await api("sets/" + encodeURIComponent(id)).catch(() => null);
+  if (!s?.cards?.length) s = await api("sets/" + encodeURIComponent(id), "en").catch(() => null) || s;
+  const own = ownedIds(), cards = s?.cards || [], have = cards.filter((c) => own.has(c.id)).length;
+  box.innerHTML = `<button class="btn sec small" id="fBack">‹ Alle Sets</button>
+    <h3 class="ph" style="margin-top:12px">${esc(s?.name || id)}</h3>
+    <p class="mut">${cards.length} Karten · ihr habt ${have} · ✓ = in eurer Sammlung</p>
+    <label style="display:flex;gap:8px;align-items:center;color:var(--ink);margin-bottom:8px"><input type="checkbox" id="fMiss" style="width:auto;min-height:0"> nur fehlende</label>
+    <div class="grid" id="fGrid">${cards.map((c) => `<button class="tile" data-card="${esc(c.id)}" data-own="${own.has(c.id) ? 1 : 0}">${own.has(c.id) ? '<span class="qty" style="background:var(--ok)">✓</span>' : ""}<img loading="lazy" alt="" data-cid="${esc(c.id)}" src="${esc(img(c.image))}"><b>${esc(c.name)}</b><span class="mut" style="font-size:12px">${esc(c.localId)}</span></button>`).join("") || '<p class="mut">Keine Karten.</p>'}</div>`;
+  fixImages(box);
+  $("fBack").onclick = () => renderFind();
+  $("fMiss").onchange = () => $("fGrid").querySelectorAll("[data-own]").forEach((t) => t.style.display = $("fMiss").checked && t.dataset.own === "1" ? "none" : "");
+  box.querySelectorAll("[data-card]").forEach((b) => b.onclick = () => openNew(b.dataset.card));
 }
 })();

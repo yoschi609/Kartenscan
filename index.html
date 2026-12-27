@@ -34,7 +34,7 @@ label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
 .mut{color:var(--mut);font-size:14px}
 .msg{padding:10px 12px;border-radius:10px;background:rgba(214,40,40,.1);margin:10px 0;font-size:14px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
-nav button{flex:1;border:0;background:none;color:var(--mut);padding:12px 0;font-size:15px;font-weight:600}
+nav button{flex:1;border:0;background:none;color:var(--mut);padding:12px 0;font-size:14px;font-weight:600}
 nav button.on{color:var(--red)}
 /* Kamera */
 .cam{position:relative;width:100%;aspect-ratio:3/4;background:#000;border-radius:16px;overflow:hidden}
@@ -189,6 +189,19 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
     <div id="results"></div>
   </section>
 
+  <!-- Suche (Katalog) -->
+  <section id="vFind" class="hidden">
+    <div class="seg" id="findSeg">
+      <button data-f="sets" class="on">Sets</button>
+      <button data-f="poke">Pokémon</button>
+    </div>
+    <form id="findForm" class="row" style="margin-bottom:12px">
+      <input id="findQ" class="grow" placeholder="Set suchen, z. B. Paldea oder 151">
+      <button class="btn small">Suchen</button>
+    </form>
+    <div id="findRes"></div>
+  </section>
+
   <!-- Wert -->
   <section id="vValue" class="hidden">
     <div class="stat" style="margin-bottom:12px">
@@ -217,7 +230,7 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
       <button data-s="sCards" class="on">Karten</button>
       <button data-s="sSets">Sets</button>
       <button data-s="sDex">Pokédex</button>
-      <button data-s="sBind">Binder</button>
+      <button data-s="sBind">Binder/Box</button>
     </div>
     <div id="sSets" class="hidden"><p class="mut">Lade Sets…</p></div>
     <div id="sDex" class="hidden"></div>
@@ -250,14 +263,15 @@ table.prices td:last-child{text-align:right;font-weight:600;white-space:nowrap}
   <button data-v="vHome" class="on">Start</button>
   <button data-v="vScan">Scannen</button>
   <button data-v="vColl">Sammlung</button>
+  <button data-v="vFind">Suche</button>
   <button data-v="vValue">Wert</button>
 </nav>
 
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 
-<script src="config.js?v=25"></script>
+<script src="config.js?v=26"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="app.js?v=25"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>
